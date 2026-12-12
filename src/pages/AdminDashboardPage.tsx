@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Package,
   Users,
@@ -98,6 +98,22 @@ export const AdminDashboardPage: React.FC = () => {
   const [bcvAutoSync, setBcvAutoSync] = useState(state.settings.bcvAutoSync !== false);
   const [showBsReference, setShowBsReference] = useState(state.settings.showBsReference);
   const [welcomeNote, setWelcomeNote] = useState(state.settings.welcomeNote);
+
+  // Keep admin settings form synced with live Firestore config & BCV rate updates
+  useEffect(() => {
+    setBrandName(state.settings.brandName);
+    setBrandSubtitle(state.settings.brandSubtitle);
+    setTagline(state.settings.tagline);
+    setLocation(state.settings.location);
+    setPickupPoints(state.settings.pickupPoints);
+    setInstagramHandle(state.settings.instagramHandle);
+    setTiktokHandle(state.settings.tiktokHandle);
+    setWhatsappNumber(state.settings.whatsappNumber);
+    setBcvRate(String(state.settings.bcvRate));
+    setBcvAutoSync(state.settings.bcvAutoSync !== false);
+    setShowBsReference(state.settings.showBsReference);
+    setWelcomeNote(state.settings.welcomeNote);
+  }, [state.settings]);
 
   const stats = useMemo(() => {
     const totalProducts = state.products.length;
@@ -228,7 +244,7 @@ export const AdminDashboardPage: React.FC = () => {
           <div className="flex items-center gap-3 min-w-0">
             <BrandMark settings={state.settings} size="sm" inverted showSubtitle={false} />
             <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-full bg-white/10 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#F9B9D0] whitespace-nowrap">
-              Panel Admin · /admin
+              Panel Privado · Administración
             </span>
           </div>
 

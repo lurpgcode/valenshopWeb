@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   ShoppingBag,
@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import { Order } from '../types/store';
 import { ProgressiveImage } from './ProgressiveImage';
 import { getVideoPoster } from '../data/videoPosters';
@@ -60,6 +61,23 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
   const [error, setError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setClientName((prev) => prev || guestProfile.name);
+      setClientPhone((prev) => prev || guestProfile.phone);
+    }
+  }, [open, guestProfile.name, guestProfile.phone]);
+
+  const handleClose = () => {
+    setCompletedOrder(null);
+    setError(null);
+    onClose();
+  };
+
+  useDialogA11y(open, handleClose, drawerRef);
 
   const enrichedItems = useMemo(() => {
     return cart
@@ -132,8 +150,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
     e.preventDefault();
     setError(null);
     const res = createOrderFromCart({
-      clientName: clientName || guestProfile.name,
-      clientPhone: clientPhone || guestProfile.phone,
+      clientName: clientName.trim(),
+      clientPhone: clientPhone.trim(),
       deliveryMethod,
       paymentPreference,
       isGift,
@@ -148,6 +166,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
 
     const order = res.data;
     setCompletedOrder(order);
+    setIsGift(false);
+    setGiftMessage('');
+    setNotes('');
+    setShowPreview(false);
     const url = buildWhatsappOrderUrl(order, state.settings);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
@@ -164,18 +186,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
     }
   };
 
-  const handleClose = () => {
-    setCompletedOrder(null);
-    setError(null);
-    onClose();
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-[#1F151A]/55 backdrop-blur-xs anim-backdrop"
       onClick={handleClose}
     >
       <div
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Tu Carrito"
+        tabIndex={-1}
         className="w-full max-w-lg bg-[#FDF9FA] h-[100dvh] flex flex-col shadow-2xl border-l border-[#EFE0E6] anim-drawer"
         onClick={(e) => e.stopPropagation()}
       >
@@ -214,9 +235,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
                 ¡Resumen listo para WhatsApp! 💕
               </h3>
               <p className="text-sm text-[#76626B]">
-                Abrimos el WhatsApp Business de <strong>{state.settings.brandName}</strong> (+
-                {state.settings.whatsappNumber}) con tu pedido completo para confirmar pago y envío.
-                Luego podrás ver tu <strong>guía MRW/Zoom</strong> directo en &quot;Mis pedidos&quot;.
+                Abrimos el WhatsApp Business de <strong>{state.settings.brandName}</strong> (
+                {formatWhatsappDisplay(
+                  resolveVerifiedWhatsappNumber(state.settings.whatsappNumber)
+                )}
+                ) con tu pedido completo para confirmar pago y envío. Luego podrás ver tu{' '}
+                <strong>guía MRW/Zoom</strong> directo en &quot;Pedidos / Guía&quot;.
               </p>
             </div>
 
@@ -328,11 +352,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
                             onClick={() =>
                               updateCartQuantity(item.productId, item.variantId, item.quantity - 1)
                             }
-                            className="p-1.5 hover:bg-white rounded-l-lg cursor-pointer"
+                            aria-label={`Restar cantidad de ${item.product.name}`}
+                            className="w-9 h-9 flex items-center justify-center hover:bg-white rounded-l-lg cursor-pointer"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
-                          <span className="w-7 text-center text-xs font-semibold">
+                          <span className="w-8 text-center text-xs font-semibold tabular-nums">
                             {item.quantity}
                           </span>
                           <button
@@ -341,7 +366,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
                             onClick={() =>
                               updateCartQuantity(item.productId, item.variantId, item.quantity + 1)
                             }
-                            className="p-1.5 hover:bg-white rounded-r-lg disabled:opacity-35 cursor-pointer"
+                            aria-label={`Sumar cantidad de ${item.product.name}`}
+                            className="w-9 h-9 flex items-center justify-center hover:bg-white rounded-r-lg disabled:opacity-35 cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
@@ -501,7 +527,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
               </div>
 
               {error && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs"
+                >
                   {error}
                 </div>
               )}

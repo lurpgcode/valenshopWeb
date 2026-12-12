@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 import {
   CartItem,
   ClientStatus,
@@ -16,6 +16,7 @@ import {
   isSafeMediaUrl,
   resolveVerifiedWhatsappNumber,
 } from '../config/securityConfig';
+import { roundUsd } from '../domain/money';
 import { fetchOfficialBcvRate, msUntilNextBcvWindow } from '../services/bcvService';
 import {
   isFirebaseConfigured,
@@ -175,14 +176,30 @@ function loadGuestProfile(): GuestProfile {
   }
 }
 
+function generateUniqueOrderNumber(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let code = '';
+  for (let i = 0; i < bytes.length; i++) {
+    code += alphabet[bytes[i] % alphabet.length];
+  }
+  return `#VALEN-${code}`;
+}
+
 function loadMyOrderIds(): string[] {
+  const fallback = SECURITY_CONFIG.isProduction || isFirebaseConfigured ? [] : ['ord-demo-1'];
   try {
     const raw = localStorage.getItem(MY_ORDERS_KEY);
-    if (!raw) return ['ord-demo-1'];
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : ['ord-demo-1'];
+    return Array.isArray(parsed) ? parsed : fallback;
   } catch {
-    return ['ord-demo-1'];
+    return fallback;
   }
 }
 
@@ -215,7 +232,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => {
       const next = updater(prev);
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        // When Cloud Firestore is active, NEVER persist customer PII orders or credentials in localStorage
+        const toStore: StoreState = isFirebaseConfigured
+          ? {
+              ...next,
+              settings: {
+                ...next.settings,
+                adminEmail: '',
+                adminPassword: '',
+              },
+              clients: [],
+              orders: [],
+            }
+          : next;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
       } catch {
         // Storage quota warning handled gracefully
       }
@@ -278,7 +308,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setState(loadStoreState());
       } else if (e.key === CART_STORAGE_KEY) {
         setCart(loadCart());
-      } else if (e.key === ADMIN_SESSION_KEY) {
+      } else if (e.key === ADMIN_SESSION_KEY && !isFirebaseConfigured) {
         setIsAdminAuthenticated(e.newValue === 'true');
       } else if (e.key === PIN_UNLOCK_KEY) {
         setPinUnlocked(e.newValue === 'true');
@@ -339,10 +369,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
   }, [state.settings.bcvAutoSync, refreshBcvRate]);
 
-  // Auto-sync live products & control metadata published via Telegram Bot
+  // Auto-sync live products from local JSON ONLY in local dev (disabled when Cloud Firestore is active)
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     let active = true;
     const syncLiveTelegram = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const [liveRes, metaRes] = await Promise.all([
           fetch(`/stock/telegram-live.json?t=${Date.now()}`),
@@ -405,7 +437,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     syncLiveTelegram();
-    const timer = window.setInterval(syncLiveTelegram, 5000);
+    const timer = window.setInterval(syncLiveTelegram, 15000);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -457,7 +489,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPinUnlocked(false);
   }, []);
 
-  // Admin Auth (Firebase Auth server-side hashed passwords when configured, local lockout fallback)
+  // Admin Auth (Firebase Auth server-side hashed passwords when configured; fail-closed in production)
   const loginAdmin = useCallback(
     async (email: string, password: string): Promise<ActionResult> => {
       if (isFirebaseConfigured) {
@@ -468,6 +500,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsAdminAuthenticated(true);
         notify(`Bienvenida al Panel de ${state.settings.brandName} (Firebase) 💗`);
         return { ok: true };
+      }
+
+      if (SECURITY_CONFIG.isProduction) {
+        return {
+          ok: false,
+          error:
+            'Firebase Authentication no está configurado en este despliegue. Configura las variables VITE_FIREBASE_* en Vercel.',
+        };
       }
 
       try {
@@ -520,6 +560,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const logoutAdmin = useCallback(async () => {
     if (isFirebaseConfigured) {
       await firebaseSignOutAdmin();
+      // Wipe loaded customer PII orders from memory upon admin sign-out
+      setState((prev) => ({ ...prev, orders: [] }));
     }
     localStorage.removeItem(ADMIN_SESSION_KEY);
     setIsAdminAuthenticated(false);
@@ -595,6 +637,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const variant = product?.variants.find((v) => v.id === variantId);
       const maxStock = variant ? variant.stock : quantity;
       const clamped = Math.min(quantity, maxStock);
+      if (clamped <= 0) {
+        setCart((prev) =>
+          prev.filter((i) => !(i.productId === productId && i.variantId === variantId))
+        );
+        return;
+      }
       setCart((prev) =>
         prev.map((i) =>
           i.productId === productId && i.variantId === variantId ? { ...i, quantity: clamped } : i
@@ -626,8 +674,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (cart.length === 0) {
         return { ok: false, error: 'Tu carrito está vacío.' };
       }
-      if (!checkout.clientName.trim() || !checkout.clientPhone.trim()) {
-        return { ok: false, error: 'Escribe tu nombre y tu WhatsApp para enviarte el resumen.' };
+      const cleanName = checkout.clientName.trim().slice(0, 120);
+      const cleanPhone = checkout.clientPhone.trim().slice(0, 30);
+      if (cleanName.length < 2 || cleanPhone.length < 6) {
+        return {
+          ok: false,
+          error: 'Escribe tu nombre completo (mínimo 2 letras) y un WhatsApp válido (mínimo 6 dígitos).',
+        };
       }
 
       const snapshots: OrderItemSnapshot[] = [];
@@ -641,7 +694,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             error: `El stock de "${product.name} — ${variant.name}" cambió. Solo quedan ${variant.stock} uds.`,
           };
         }
-        const unitPrice = variant.price ?? product.basePrice;
+        const unitPrice = roundUsd(variant.price ?? product.basePrice);
         snapshots.push({
           productId: product.id,
           productName: product.name,
@@ -649,7 +702,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           variantName: variant.name,
           unitPrice,
           quantity: item.quantity,
-          subtotal: unitPrice * item.quantity,
+          subtotal: roundUsd(unitPrice * item.quantity),
           image: variant.image || product.images[0],
         });
       }
@@ -658,14 +711,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return { ok: false, error: 'Los productos en tu carrito ya no están disponibles.' };
       }
 
-      const cleanName = checkout.clientName.trim();
-      const cleanPhone = checkout.clientPhone.trim();
-      const totalUsd = snapshots.reduce((sum, s) => sum + s.subtotal, 0);
-      const nextSeq = 1001 + state.orders.length;
+      const totalUsd = roundUsd(snapshots.reduce((sum, s) => sum + s.subtotal, 0));
+      const orderNumber = generateUniqueOrderNumber();
 
       const newOrder: Order = {
-        id: `ord-${Date.now()}`,
-        orderNumber: `#VALEN-${nextSeq}`,
+        id: `ord-${Date.now()}-${orderNumber.slice(-4).toLowerCase()}`,
+        orderNumber,
         clientId: `guest-${cleanPhone.replace(/\D/g, '') || Date.now()}`,
         clientName: cleanName,
         clientEmail: '',
@@ -673,12 +724,14 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         items: snapshots,
         totalUsd,
         totalBsEstimate:
-          state.settings.bcvRate > 0 ? totalUsd * state.settings.bcvRate : undefined,
+          state.settings.bcvRate > 0 ? roundUsd(totalUsd * state.settings.bcvRate) : undefined,
         deliveryMethod: checkout.deliveryMethod,
         paymentPreference: checkout.paymentPreference,
         isGift: Boolean(checkout.isGift),
-        giftMessage: checkout.isGift ? checkout.giftMessage?.trim() || undefined : undefined,
-        notes: checkout.notes?.trim() || undefined,
+        giftMessage: checkout.isGift
+          ? checkout.giftMessage?.trim().slice(0, 300) || undefined
+          : undefined,
+        notes: checkout.notes?.trim().slice(0, 500) || undefined,
         status: 'sent_whatsapp',
         stockDeducted: false,
         createdAt: new Date().toISOString(),
@@ -979,28 +1032,74 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const exportStoreJson = useCallback(() => {
-    return JSON.stringify(state, null, 2);
-  }, [state]);
+    // Never export admin credentials, client records, or customer PII orders in catalog backups
+    const safeExport = {
+      settings: {
+        ...state.settings,
+        adminEmail: '',
+        adminPassword: '',
+      },
+      products: state.products,
+      inviteCodes: state.inviteCodes,
+    };
+    return JSON.stringify(safeExport, null, 2);
+  }, [state.settings, state.products, state.inviteCodes]);
 
   const importStoreJson = useCallback(
     (jsonText: string): ActionResult => {
+      if (jsonText.length > 5_000_000) {
+        return { ok: false, error: 'El archivo de respaldo supera el límite de 5 MB.' };
+      }
       try {
-        const parsed = JSON.parse(jsonText) as StoreState;
+        const parsed = JSON.parse(jsonText) as Partial<StoreState>;
         if (!parsed.settings || !Array.isArray(parsed.products)) {
           return { ok: false, error: 'El archivo JSON no tiene el formato de Valen Shop.' };
         }
+        const parsedProducts = parsed.products;
+        const parsedSettings = parsed.settings;
+        const safeLogo =
+          typeof parsedSettings.logoUrl === 'string' && isSafeMediaUrl(parsedSettings.logoUrl)
+            ? parsedSettings.logoUrl
+            : undefined;
+        const safeHero =
+          typeof parsedSettings.heroImageUrl === 'string' &&
+          isSafeMediaUrl(parsedSettings.heroImageUrl)
+            ? parsedSettings.heroImageUrl
+            : undefined;
+
         // Prevent imported backups from hijacking official WhatsApp, admin creds, or injecting unsafe URLs
         persistState((prev) => ({
-          ...parsed,
+          ...prev,
           settings: {
-            ...parsed.settings,
-            whatsappNumber: resolveVerifiedWhatsappNumber(parsed.settings.whatsappNumber),
+            ...prev.settings,
+            ...parsedSettings,
+            categories: Array.isArray(parsedSettings.categories)
+              ? parsedSettings.categories.filter((c): c is string => typeof c === 'string')
+              : prev.settings.categories,
+            logoUrl: safeLogo ?? prev.settings.logoUrl,
+            heroImageUrl: safeHero ?? prev.settings.heroImageUrl,
+            whatsappNumber: resolveVerifiedWhatsappNumber(parsedSettings.whatsappNumber),
             adminEmail: prev.settings.adminEmail,
             adminPassword: prev.settings.adminPassword,
           },
-          products: parsed.products.map((prod) => ({
+          inviteCodes: Array.isArray(parsed.inviteCodes) ? parsed.inviteCodes : prev.inviteCodes,
+          products: parsedProducts.map((prod) => ({
             ...prod,
-            images: Array.isArray(prod.images) ? prod.images.filter(isSafeMediaUrl) : [],
+            images: Array.isArray(prod.images)
+              ? prod.images.filter((u): u is string => typeof u === 'string' && isSafeMediaUrl(u))
+              : [],
+            videos: Array.isArray(prod.videos)
+              ? prod.videos.filter((u): u is string => typeof u === 'string' && isSafeMediaUrl(u))
+              : undefined,
+            variants: Array.isArray(prod.variants)
+              ? prod.variants.map((v) => ({
+                  ...v,
+                  image:
+                    typeof v.image === 'string' && isSafeMediaUrl(v.image) ? v.image : undefined,
+                  video:
+                    typeof v.video === 'string' && isSafeMediaUrl(v.video) ? v.video : undefined,
+                }))
+              : [],
           })),
         }));
         notify('Respaldo importado y validado con seguridad.');
@@ -1018,52 +1117,89 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     notify('Datos de demostración restablecidos.', 'info');
   }, [persistState, notify]);
 
-  return (
-    <StoreContext.Provider
-      value={{
-        state,
-        isCatalogUnlocked,
-        guestProfile,
-        myOrderIds,
-        isAdminAuthenticated,
-        cart,
-        toasts,
-        notify,
-        dismissToast,
-        unlockWithPin,
-        lockCatalogSession,
-        firebaseEnabled: isFirebaseConfigured,
-        loginAdmin,
-        logoutAdmin,
-        pushLocalCatalogToFirebase,
-        addToCart,
-        updateCartQuantity,
-        removeFromCart,
-        clearCart,
-        getCartQuantityForVariant,
-        createOrderFromCart,
-        updateOrderStatus,
-        updateOrderTracking,
-        saveProduct,
-        deleteProduct,
-        toggleProductActive,
-        adjustVariantStock,
-        createInviteCode,
-        toggleInviteCode,
-        deleteInviteCode,
-        updateClientStatus,
-        deleteClient,
-        updateSettings,
-        refreshBcvRate,
-        addCategory,
-        importStoreJson,
-        exportStoreJson,
-        resetDemoData,
-      }}
-    >
-      {children}
-    </StoreContext.Provider>
+  const contextValue = useMemo<StoreContextValue>(
+    () => ({
+      state,
+      isCatalogUnlocked,
+      guestProfile,
+      myOrderIds,
+      isAdminAuthenticated,
+      cart,
+      toasts,
+      notify,
+      dismissToast,
+      unlockWithPin,
+      lockCatalogSession,
+      firebaseEnabled: isFirebaseConfigured,
+      loginAdmin,
+      logoutAdmin,
+      pushLocalCatalogToFirebase,
+      addToCart,
+      updateCartQuantity,
+      removeFromCart,
+      clearCart,
+      getCartQuantityForVariant,
+      createOrderFromCart,
+      updateOrderStatus,
+      updateOrderTracking,
+      saveProduct,
+      deleteProduct,
+      toggleProductActive,
+      adjustVariantStock,
+      createInviteCode,
+      toggleInviteCode,
+      deleteInviteCode,
+      updateClientStatus,
+      deleteClient,
+      updateSettings,
+      refreshBcvRate,
+      addCategory,
+      importStoreJson,
+      exportStoreJson,
+      resetDemoData,
+    }),
+    [
+      state,
+      isCatalogUnlocked,
+      guestProfile,
+      myOrderIds,
+      isAdminAuthenticated,
+      cart,
+      toasts,
+      notify,
+      dismissToast,
+      unlockWithPin,
+      lockCatalogSession,
+      loginAdmin,
+      logoutAdmin,
+      pushLocalCatalogToFirebase,
+      addToCart,
+      updateCartQuantity,
+      removeFromCart,
+      clearCart,
+      getCartQuantityForVariant,
+      createOrderFromCart,
+      updateOrderStatus,
+      updateOrderTracking,
+      saveProduct,
+      deleteProduct,
+      toggleProductActive,
+      adjustVariantStock,
+      createInviteCode,
+      toggleInviteCode,
+      deleteInviteCode,
+      updateClientStatus,
+      deleteClient,
+      updateSettings,
+      refreshBcvRate,
+      addCategory,
+      importStoreJson,
+      exportStoreJson,
+      resetDemoData,
+    ]
   );
+
+  return <StoreContext.Provider value={contextValue}>{children}</StoreContext.Provider>;
 };
 
 export function useStore(): StoreContextValue {

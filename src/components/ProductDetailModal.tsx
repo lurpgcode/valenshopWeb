@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   Minus,
@@ -8,12 +8,14 @@ import {
   PackageCheck,
   AlertTriangle,
   Play,
+  Pause,
   Volume2,
   VolumeX,
   Maximize2,
 } from 'lucide-react';
 import { Product } from '../types/store';
 import { useStore } from '../context/StoreContext';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import { ProgressiveImage, preloadFullImage } from './ProgressiveImage';
 import { getVideoPoster } from '../data/videoPosters';
 import { formatUsd } from '../utils/imageUtils';
@@ -40,9 +42,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   const [activeMedia, setActiveMedia] = useState<MediaItem | null>(null);
   const [quantity, setQuantity] = useState<number>(1);
   const [muted, setMuted] = useState<boolean>(true);
+  const [isVideoPaused, setIsVideoPaused] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [addedSuccess, setAddedSuccess] = useState(false);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  useDialogA11y(Boolean(product), () => {
+    if (lightboxOpen) setLightboxOpen(false);
+    else onClose();
+  }, dialogRef);
 
   const mediaGallery = useMemo<MediaItem[]>(() => {
     if (!product) return [];
@@ -83,30 +98,20 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
     setQuantity(1);
     setMuted(true);
+    setIsVideoPaused(prefersReducedMotion);
     setLightboxOpen(false);
     setError(null);
     setAddedSuccess(false);
-  }, [product]);
+  }, [product, prefersReducedMotion]);
 
-  // Preload full-resolution gallery images in background while user inspects the product
+  // Preload active & next gallery full-resolution images without flooding mobile bandwidth
   useEffect(() => {
     if (!product) return;
-    mediaGallery.forEach((item) => {
-      if (item.type === 'image') preloadFullImage(item.src);
-    });
+    mediaGallery
+      .filter((item) => item.type === 'image')
+      .slice(0, 3)
+      .forEach((item) => preloadFullImage(item.src));
   }, [product, mediaGallery]);
-
-  useEffect(() => {
-    if (!product) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (lightboxOpen) setLightboxOpen(false);
-        else onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [product, lightboxOpen, onClose]);
 
   if (!product) return null;
 
@@ -154,6 +159,11 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         onClick={onClose}
       >
         <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={product.name}
+          tabIndex={-1}
           className="relative w-full md:max-w-4xl max-h-[93dvh] bg-[#FDF9FA] rounded-t-[28px] md:rounded-3xl shadow-2xl border border-[#EFE0E6] flex flex-col overflow-hidden anim-sheet"
           onClick={(e) => e.stopPropagation()}
         >
@@ -179,14 +189,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               <div className="relative aspect-[4/4] md:aspect-[4/5] max-h-[340px] md:max-h-[470px] rounded-2xl overflow-hidden bg-[#1A1216] border border-[#EFE0E6] flex items-center justify-center mx-auto w-full">
                 {activeMedia?.type === 'video' ? (
                   <video
+                    ref={videoRef}
                     key={activeMedia.src}
                     src={activeMedia.src}
                     poster={getVideoPoster(activeMedia.src)}
-                    autoPlay
+                    autoPlay={!prefersReducedMotion}
                     loop
                     muted={muted}
                     playsInline
                     preload="auto"
+                    onPlay={() => setIsVideoPaused(false)}
+                    onPause={() => setIsVideoPaused(true)}
                     className="w-full h-full object-cover"
                   />
                 ) : activeMedia?.type === 'image' ? (
@@ -213,22 +226,45 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
 
                 {/* Media Quick Controls (Audio + Fullscreen) */}
                 {activeMedia && (
-                  <div className="absolute bottom-3 right-3 flex items-center gap-2">
+                  <div className="absolute bottom-3 right-3 z-20 flex items-center gap-2">
                     {activeMedia.type === 'video' && (
-                      <button
-                        type="button"
-                        onClick={() => setMuted((m) => !m)}
-                        className="w-9 h-9 rounded-full bg-[#1F151A]/75 hover:bg-[#1F151A] text-white backdrop-blur-md flex items-center justify-center press-tactile cursor-pointer"
-                        aria-label={muted ? 'Activar sonido' : 'Silenciar'}
-                        title={muted ? 'Activar sonido' : 'Silenciar'}
-                      >
-                        {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const el = videoRef.current;
+                            if (!el) return;
+                            if (el.paused) {
+                              el.play().catch(() => {});
+                            } else {
+                              el.pause();
+                            }
+                          }}
+                          className="w-10 h-10 rounded-full bg-[#1F151A]/80 hover:bg-[#1F151A] text-white backdrop-blur-md flex items-center justify-center press-tactile cursor-pointer"
+                          aria-label={isVideoPaused ? 'Reproducir video' : 'Pausar video'}
+                          title={isVideoPaused ? 'Reproducir video' : 'Pausar video'}
+                        >
+                          {isVideoPaused ? (
+                            <Play className="w-4 h-4 fill-white" />
+                          ) : (
+                            <Pause className="w-4 h-4" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMuted((m) => !m)}
+                          className="w-10 h-10 rounded-full bg-[#1F151A]/80 hover:bg-[#1F151A] text-white backdrop-blur-md flex items-center justify-center press-tactile cursor-pointer"
+                          aria-label={muted ? 'Activar sonido' : 'Silenciar'}
+                          title={muted ? 'Activar sonido' : 'Silenciar'}
+                        >
+                          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
                       onClick={() => setLightboxOpen(true)}
-                      className="w-9 h-9 rounded-full bg-[#1F151A]/75 hover:bg-[#1F151A] text-white backdrop-blur-md flex items-center justify-center press-tactile cursor-pointer"
+                      className="w-10 h-10 rounded-full bg-[#1F151A]/80 hover:bg-[#1F151A] text-white backdrop-blur-md flex items-center justify-center press-tactile cursor-pointer"
                       aria-label="Ver en pantalla completa"
                       title="Ver en pantalla completa"
                     >

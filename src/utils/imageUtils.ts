@@ -44,6 +44,4 @@ export async function compressImageFile(
   });
 }
 
-export function formatUsd(amount: number): string {
-  return `$${amount.toFixed(2)}`;
-}
+export { formatUsd } from '../domain/money';

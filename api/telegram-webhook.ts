@@ -1,358 +1,405 @@
-import { initializeApp, cert, getApps } from 'firebase-admin/app';
-import { getFirestore, Firestore } from 'firebase-admin/firestore';
+import crypto from 'node:crypto';
+import type { VercelRequest, VercelResponse } from '@vercel/node';
+import admin from 'firebase-admin';
+import {
+  cleanTelegramTitle,
+  detectTelegramCategory,
+  parseTelegramCaption,
+} from '../src/domain/telegramCatalog.js';
 
-/**
- * Vercel Serverless Webhook: /api/telegram-webhook
- * Sincroniza 24/7 los canales de Telegram (Pandora, Bolsos, Accesorios de Caballero)
- * directo hacia Cloud Firestore (proyecto valenshopweb) sin necesidad de PC encendida.
- *
- * Seguridad:
- * - Verifica obligatoriamente el header X-Telegram-Bot-Api-Secret-Token.
- * - Escribe en Firestore solo usando FIREBASE_SERVICE_ACCOUNT_JSON del servidor.
- * - Soporta comandos auto-borrables: /pausar, /publicar, /actualizar, /reemplazar, /directo, /agotado, /ocultar.
- */
-
-interface TelegramChat {
-  id: number;
-  title?: string;
-  username?: string;
-}
-
-interface TelegramPhoto {
+interface TelegramPhotoSize {
   file_id: string;
+  file_size?: number;
 }
 
-interface TelegramPost {
+interface TelegramChannelPost {
   message_id: number;
-  date?: number;
-  chat: TelegramChat;
-  text?: string;
-  caption?: string;
   media_group_id?: string;
-  photo?: TelegramPhoto[];
-  video?: { file_id: string };
-  reply_to_message?: { message_id: number; media_group_id?: string };
-}
-
-interface ProductVariantDoc {
-  id: string;
-  name: string;
-  size?: string;
-  colorHex?: string;
-  price?: number;
-  stock: number;
-  image?: string;
-  video?: string;
-}
-
-interface ProductDoc {
-  id: string;
-  name: string;
-  category: string;
-  description: string;
-  basePrice: number;
-  wholesalePrice?: number;
-  images: string[];
-  videos?: string[];
-  variants: ProductVariantDoc[];
-  badge?: string;
-  featured?: boolean;
-  active: boolean;
-  sourceChannel?: string;
-  createdAt: string;
-}
-
-function getAdminDb(): Firestore {
-  if (getApps().length === 0) {
-    const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
-    if (!rawJson) {
-      throw new Error('Missing FIREBASE_SERVICE_ACCOUNT_JSON');
-    }
-    const parsed = JSON.parse(rawJson);
-    if (typeof parsed.private_key === 'string') {
-      parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
-    }
-    initializeApp({ credential: cert(parsed) });
-  }
-  return getFirestore();
-}
-
-function detectCategory(chat: TelegramChat): string {
-  const hay = `${chat.title || ''} ${chat.username || ''}`.toLowerCase();
-  if (hay.includes('pandora') || hay.includes('anillo')) return 'Pandora';
-  if (hay.includes('bolso') || hay.includes('cartera')) return 'Bolsos';
-  if (hay.includes('caballero') || hay.includes('hombre')) return 'Accesorios de Caballero';
-  return chat.title?.trim() || 'Pandora';
-}
-
-function getChannelSlug(chat: TelegramChat): string {
-  return (chat.username || String(chat.id).replace('-', 'ch')).toLowerCase();
-}
-
-function parsePrices(text: string): { retail: number | null; wholesale?: number } {
-  const clean = text.replace(/,/g, '.');
-  let retail: number | null = null;
-  let wholesale: number | undefined;
-
-  const detalAfter = clean.match(/(?:detal|\bD)\s*:?\s*\$?\s*(\d+(?:\.\d+)?)\s*[\$€]?/i);
-  const detalBefore = clean.match(/\$?\s*(\d+(?:\.\d+)?)\s*[\$€]\s*(?:al\s*)?detal/i);
-  if (detalAfter) retail = parseFloat(detalAfter[1]);
-  else if (detalBefore) retail = parseFloat(detalBefore[1]);
-
-  const mayorAfter = clean.match(/(?:mayor|\bM)\s*:?\s*\$?\s*(\d+(?:\.\d+)?)\s*[\$€]?/i);
-  const mayorBefore = clean.match(/\$?\s*(\d+(?:\.\d+)?)\s*[\$€]\s*(?:al\s*)?mayor/i);
-  if (mayorAfter) wholesale = parseFloat(mayorAfter[1]);
-  else if (mayorBefore) wholesale = parseFloat(mayorBefore[1]);
-
-  if (!retail) {
-    const anyPrice = clean.match(/(?:\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*[\$€])/);
-    if (anyPrice) retail = parseFloat(anyPrice[1] || anyPrice[2]);
-  }
-
-  return {
-    retail: retail && retail >= 1 && retail <= 10000 ? retail : null,
-    wholesale: wholesale && wholesale >= 1 && wholesale <= 10000 ? wholesale : undefined,
+  caption?: string;
+  text?: string;
+  photo?: TelegramPhotoSize[];
+  video?: { file_id: string; file_size?: number };
+  chat: { id: number; title?: string; username?: string };
+  reply_to_message?: {
+    message_id: number;
+    media_group_id?: string;
   };
 }
 
-function cleanTitle(rawText: string, category: string, msgNum: number): string {
-  const lines = rawText
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .filter(
-      (l) =>
-        !/^(precio|detal|mayor|descuento|medidas|tasa|envios|envíos|ubicados|disponible|pago|https?:)/i.test(
-          l
-        )
-    );
-  let title = lines[0] || `${category} #${msgNum}`;
-  title = title.replace(/^[\s!‼️✨⭐🏷️🤩🔥]+/, '').replace(/\s+/g, ' ').trim();
-  if (title.length > 68) title = `${title.slice(0, 65).trim()}…`;
-  return title || `${category} #${msgNum}`;
+const CHANNEL_SLUGS: Record<string, string> = {
+  Pandora: 'pandora',
+  Bolsos: 'bolsos',
+  'Accesorios de Caballero': 'caballero',
+  Parejas: 'parejas',
+  'Skin Care & Belleza': 'skincare',
+  'Perfumes 1.1': 'perfumes',
+  Peluches: 'peluches',
+};
+
+const MAX_IMAGES_PER_PRODUCT = 12;
+const MAX_VARIANTS_PER_PRODUCT = 30;
+const BATCH_CHUNK_LIMIT = 400;
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
-function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v === undefined) continue;
-    if (Array.isArray(v)) {
-      out[k] = v.map((i) =>
-        i && typeof i === 'object' ? stripUndefined(i as Record<string, unknown>) : i
-      );
-    } else if (v && typeof v === 'object') {
-      out[k] = stripUndefined(v as Record<string, unknown>);
-    } else {
-      out[k] = v;
+function buildSignedMediaUrl(fileId: string, secret: string): string {
+  const sig = crypto.createHmac('sha256', secret).update(fileId).digest('base64url').slice(0, 24);
+  return `/api/tg-file?id=${encodeURIComponent(fileId)}&sig=${encodeURIComponent(sig)}`;
+}
+
+function parseAllowedChatIds(): Set<string> {
+  const raw = process.env.ALLOWED_TELEGRAM_CHAT_IDS || '';
+  return new Set(
+    raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => /^-?\d{5,20}$/.test(s))
+  );
+}
+
+function getAdminDb() {
+  if (!admin.apps.length) {
+    const rawJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (!rawJson) {
+      throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON env var is not configured.');
     }
+    const serviceAccount = JSON.parse(rawJson);
+    admin.initializeApp({
+      credential: admin.credential.cert(serviceAccount),
+    });
   }
-  return out;
+  return admin.firestore();
 }
 
-async function deleteChannelMessage(token: string, chatId: number, messageId: number) {
+function channelSlug(chat: TelegramChannelPost['chat']): string {
+  if (chat.username) {
+    return chat.username.toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+  const cat = detectTelegramCategory(chat);
+  return CHANNEL_SLUGS[cat] || `ch${Math.abs(chat.id)}`;
+}
+
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) out[k] = stripUndefined(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+async function deleteTelegramMessage(botToken: string, chatId: number, messageId: number) {
   try {
-    await fetch(`https://api.telegram.org/bot${token}/deleteMessage`, {
+    await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      signal: AbortSignal.timeout(5000),
     });
   } catch {
-    // ignore
+    // Non-fatal
   }
 }
 
-export default async function handler(
-  req: {
-    method?: string;
-    headers?: Record<string, string | string[] | undefined>;
-    body?: { channel_post?: TelegramPost; edited_channel_post?: TelegramPost };
-  },
-  res: { status: (code: number) => { json: (body: unknown) => void } }
+async function commitBatchedOps(
+  db: admin.firestore.Firestore,
+  ops: Array<(batch: admin.firestore.WriteBatch) => void>
 ) {
+  for (let i = 0; i < ops.length; i += BATCH_CHUNK_LIMIT) {
+    const batch = db.batch();
+    for (const op of ops.slice(i, i + BATCH_CHUNK_LIMIT)) {
+      op(batch);
+    }
+    await batch.commit();
+  }
+}
+
+/**
+ * Hardened 24/7 Vercel Webhook for Valen Shop Telegram channels.
+ * Security controls:
+ * - Constant-time verification of X-Telegram-Bot-Api-Secret-Token
+ * - Mandatory ALLOWED_TELEGRAM_CHAT_IDS channel allowlist (blocks unauthorized channels)
+ * - Atomic Firestore transactions for concurrent album (`media_group_id`) photos
+ * - Safe `/reemplazar` (aborts if draft queue is empty; scopes to sourceChannel; chunks batches)
+ * - Signed `/api/tg-file?id=...&sig=...` URLs and token-redacted logging
+ */
+export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method !== 'POST') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed' });
+    return res.status(200).json({ ok: true, service: 'valenshop-telegram-webhook' });
   }
 
-  const botToken = process.env.TELEGRAM_BOT_TOKEN;
-  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  const receivedSecret = req.headers?.['x-telegram-bot-api-secret-token'];
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
+  const receivedSecret = req.headers['x-telegram-bot-api-secret-token'];
 
-  if (!botToken || !expectedSecret || receivedSecret !== expectedSecret) {
-    return res.status(401).json({ ok: false, error: 'Unauthorized webhook request' });
+  if (!botToken || !expectedSecret) {
+    return res.status(503).json({ ok: false, error: 'Webhook not configured' });
   }
 
-  const post = req.body?.channel_post || req.body?.edited_channel_post;
-  const isEdit = Boolean(req.body?.edited_channel_post);
-  if (!post || !post.chat) {
+  if (typeof receivedSecret !== 'string' || !timingSafeEqualStr(receivedSecret, expectedSecret)) {
+    return res.status(401).json({ ok: false, error: 'Unauthorized webhook token' });
+  }
+
+  const update = req.body as {
+    channel_post?: TelegramChannelPost;
+    edited_channel_post?: TelegramChannelPost;
+  };
+  const post = update?.channel_post || update?.edited_channel_post;
+  if (!post || !post.chat?.id) {
     return res.status(200).json({ ok: true, ignored: true });
+  }
+
+  // CRITICAL [C-1]: Verify the channel ID is explicitly allowlisted before touching Firestore
+  const allowedChatIds = parseAllowedChatIds();
+  if (allowedChatIds.size === 0 || !allowedChatIds.has(String(post.chat.id))) {
+    return res.status(200).json({ ok: true, ignored: 'unauthorized_channel' });
   }
 
   try {
     const db = getAdminDb();
-    const slug = getChannelSlug(post.chat);
-    const category = detectCategory(post.chat);
-    const caption = (post.caption || post.text || '').trim();
-    const stateRef = db.collection('telegramSync').doc(slug);
-    const stateSnap = await stateRef.get();
-    const syncState = (stateSnap.data() as { mode?: 'direct' | 'draft' } | undefined) || {
-      mode: 'direct',
-    };
+    const slug = channelSlug(post.chat);
+    const category = detectTelegramCategory(post.chat);
+    const sourceLabel = post.chat.username ? `@${post.chat.username}` : post.chat.title || slug;
+    const rawCaption = (post.caption || post.text || '').trim();
 
-    // Handle auto-deleting channel commands
-    if (!isEdit && caption.startsWith('/')) {
-      const cmd = caption.split(/\s+/)[0].toLowerCase().replace(/@\w+$/, '');
-      await deleteChannelMessage(botToken, post.chat.id, post.message_id);
+    // 1. Auto-deleting channel commands
+    if (rawCaption.startsWith('/')) {
+      const cmd = rawCaption.split(/\s+/)[0].toLowerCase().split('@')[0];
+      const modeRef = db.collection('telegramSync').doc(slug);
+      const draftsCol = db.collection('telegramDrafts').doc(slug).collection('items');
 
       if (cmd === '/pausar' || cmd === '/borrador' || cmd === '/esperar') {
-        await stateRef.set({ mode: 'draft', category, updatedAt: new Date().toISOString() }, { merge: true });
-        return res.status(200).json({ ok: true, mode: 'draft' });
+        await modeRef.set({ mode: 'draft', updatedAt: new Date().toISOString() }, { merge: true });
+        await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+        return res.status(200).json({ ok: true, command: cmd, mode: 'draft' });
       }
 
-      if (cmd === '/directo' || cmd === '/auto') {
-        await stateRef.set({ mode: 'direct', category, updatedAt: new Date().toISOString() }, { merge: true });
-        return res.status(200).json({ ok: true, mode: 'direct' });
+      if (cmd === '/directo' || cmd === '/automatico') {
+        await modeRef.set({ mode: 'direct', updatedAt: new Date().toISOString() }, { merge: true });
+        await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+        return res.status(200).json({ ok: true, command: cmd, mode: 'direct' });
       }
 
       if (cmd === '/publicar' || cmd === '/actualizar' || cmd === '/reemplazar') {
-        const draftsSnap = await db.collection('telegramSync').doc(slug).collection('drafts').get();
-        const batch = db.batch();
+        const draftsSnap = await draftsCol.get();
+        if (draftsSnap.empty) {
+          // Never wipe live products if there are no queued drafts
+          await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+          return res.status(200).json({ ok: true, command: cmd, published: 0 });
+        }
+
+        const ops: Array<(batch: admin.firestore.WriteBatch) => void> = [];
 
         if (cmd === '/reemplazar') {
           const oldSnap = await db
             .collection('products')
-            .where('category', '==', category)
+            .where('sourceChannel', '==', sourceLabel)
             .get();
-          oldSnap.docs.forEach((d) => batch.delete(d.ref));
+          oldSnap.docs.forEach((docSnap) => {
+            ops.push((b) => b.delete(docSnap.ref));
+          });
         }
 
-        draftsSnap.docs.forEach((draftDoc) => {
-          batch.set(db.collection('products').doc(draftDoc.id), draftDoc.data(), { merge: true });
-          batch.delete(draftDoc.ref);
+        draftsSnap.docs.forEach((docSnap) => {
+          const data = docSnap.data();
+          ops.push((b) => b.set(db.collection('products').doc(docSnap.id), data, { merge: true }));
+          ops.push((b) => b.delete(docSnap.ref));
         });
 
-        await batch.commit();
-        return res.status(200).json({ ok: true, published: draftsSnap.size });
+        ops.push((b) =>
+          b.set(modeRef, { mode: 'direct', updatedAt: new Date().toISOString() }, { merge: true })
+        );
+
+        await commitBatchedOps(db, ops);
+        await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+        return res.status(200).json({ ok: true, command: cmd, published: draftsSnap.size });
       }
 
       if ((cmd === '/ocultar' || cmd === '/agotado') && post.reply_to_message) {
-        const targetId = post.reply_to_message.media_group_id
-          ? `tg-live-${slug}-grp-${post.reply_to_message.media_group_id}`
-          : `tg-live-${slug}-${post.reply_to_message.message_id}`;
-        const prodRef = db.collection('products').doc(targetId);
-        const prodSnap = await prodRef.get();
-        if (prodSnap.exists) {
+        const replyKey = post.reply_to_message.media_group_id
+          ? `tg-live-${slug}-g${post.reply_to_message.media_group_id}`
+          : `tg-live-${slug}-m${post.reply_to_message.message_id}`;
+        const prodRef = db.collection('products').doc(replyKey);
+        const snap = await prodRef.get();
+        if (snap.exists) {
           if (cmd === '/ocultar') {
-            await prodRef.set({ active: false }, { merge: true });
+            await prodRef.delete();
           } else {
-            const existing = prodSnap.data() as ProductDoc;
-            await prodRef.set(
-              { variants: (existing.variants || []).map((v) => ({ ...v, stock: 0 })) },
-              { merge: true }
-            );
+            const current = snap.data() as { variants?: Array<Record<string, unknown>> };
+            const zeroed = (current.variants || []).map((v) => ({ ...v, stock: 0 }));
+            await prodRef.update({ variants: zeroed });
           }
         }
-        return res.status(200).json({ ok: true, action: cmd });
+        await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+        return res.status(200).json({ ok: true, command: cmd, target: replyKey });
       }
 
-      return res.status(200).json({ ok: true });
+      await deleteTelegramMessage(botToken, post.chat.id, post.message_id);
+      return res.status(200).json({ ok: true, ignoredCommand: cmd });
     }
 
-    // Build product from photo/video post
-    const bestPhotoId =
-      Array.isArray(post.photo) && post.photo.length > 0
-        ? post.photo[post.photo.length - 1].file_id
-        : null;
-    const videoId = post.video?.file_id || null;
-    const photoUrl = bestPhotoId ? `/api/tg-file?id=${bestPhotoId}` : null;
-    const videoUrl = videoId ? `/api/tg-file?id=${videoId}` : null;
+    // 2. Photo / video product post
+    const bestPhoto = post.photo?.length ? post.photo[post.photo.length - 1] : null;
+    const videoFile = post.video || null;
+    if (!bestPhoto && !videoFile) {
+      return res.status(200).json({ ok: true, ignored: 'no_media' });
+    }
 
-    const docId = post.media_group_id
-      ? `tg-live-${slug}-grp-${post.media_group_id}`
-      : `tg-live-${slug}-${post.message_id}`;
+    const mediaUrl = bestPhoto
+      ? buildSignedMediaUrl(bestPhoto.file_id, expectedSecret)
+      : buildSignedMediaUrl(videoFile!.file_id, expectedSecret);
 
-    const targetRef =
-      syncState.mode === 'draft'
-        ? db.collection('telegramSync').doc(slug).collection('drafts').doc(docId)
-        : db.collection('products').doc(docId);
+    const groupKey = post.media_group_id
+      ? `tg-live-${slug}-g${post.media_group_id}`
+      : `tg-live-${slug}-m${post.message_id}`;
 
-    const existingSnap = await targetRef.get();
-    const prices = parsePrices(caption);
-    const isSoldOut = /\bagotado\b/i.test(caption);
+    const modeSnap = await db.collection('telegramSync').doc(slug).get();
+    const isDraftMode = modeSnap.exists && modeSnap.data()?.mode === 'draft';
+    const targetRef = isDraftMode
+      ? db.collection('telegramDrafts').doc(slug).collection('items').doc(groupKey)
+      : db.collection('products').doc(groupKey);
 
-    if (existingSnap.exists) {
-      const current = existingSnap.data() as ProductDoc;
-      const images = photoUrl && !current.images.includes(photoUrl)
-        ? [...current.images, photoUrl]
-        : current.images;
-      const videos = videoUrl
-        ? Array.from(new Set([...(current.videos || []), videoUrl]))
-        : current.videos;
+    const prices = parseTelegramCaption(rawCaption);
+    const hasExplicitPrice = prices.retail !== null;
+    const nowIso = new Date().toISOString();
 
-      let variants = [...(current.variants || [])];
-      if (photoUrl && !current.images.includes(photoUrl)) {
-        variants.push({
-          id: `${docId}-v${variants.length + 1}`,
-          name: `Modelo / Color #${variants.length + 1}`,
-          size: current.wholesalePrice ? `Al mayor desde $${current.wholesalePrice}` : 'Disponible hoy',
-          colorHex: ['#1F151A', '#BF8E4A', '#C84B78', '#6F468F'][variants.length % 4],
-          stock: isSoldOut ? 0 : 3,
-          image: photoUrl,
+    // Atomic transaction prevents concurrent album (`media_group_id`) photo webhooks from racing
+    await db.runTransaction(async (tx) => {
+      const existingSnap = await tx.get(targetRef);
+
+      if (existingSnap.exists) {
+        const current = existingSnap.data() as {
+          name?: string;
+          description?: string;
+          basePrice?: number;
+          wholesalePrice?: number;
+          images?: string[];
+          videos?: string[];
+          variants?: Array<{
+            id: string;
+            name: string;
+            colorHex?: string;
+            size?: string;
+            price?: number;
+            stock: number;
+            image?: string;
+          }>;
+          active?: boolean;
+        };
+
+        const images = Array.isArray(current.images) ? [...current.images] : [];
+        const videos = Array.isArray(current.videos) ? [...current.videos] : [];
+        const variants = Array.isArray(current.variants) ? [...current.variants] : [];
+
+        if (bestPhoto && !images.includes(mediaUrl) && images.length < MAX_IMAGES_PER_PRODUCT) {
+          images.push(mediaUrl);
+          if (variants.length < MAX_VARIANTS_PER_PRODUCT) {
+            const idx = variants.length + 1;
+            variants.push({
+              id: `${groupKey}-v${idx}`,
+              name: `Modelo #${idx}`,
+              colorHex: '#C84B78',
+              size: (prices.wholesale ?? current.wholesalePrice)
+                ? `Mayor: $${prices.wholesale ?? current.wholesalePrice}`
+                : 'Tasa BCV',
+              stock: prices.isSoldOut ? 0 : 4,
+              image: mediaUrl,
+            });
+          }
+        } else if (videoFile && !videos.includes(mediaUrl) && videos.length < 4) {
+          videos.push(mediaUrl);
+        }
+
+        const updated: Record<string, unknown> = { images, videos, variants };
+        if (rawCaption.length >= 3) {
+          updated.name = cleanTelegramTitle(rawCaption, category, post.message_id);
+          updated.description = rawCaption.slice(0, 2900);
+          if (hasExplicitPrice && prices.retail !== null) {
+            updated.basePrice = prices.retail;
+            updated.active = true;
+          }
+          if (prices.wholesale !== null) {
+            updated.wholesalePrice = prices.wholesale;
+          }
+        }
+
+        tx.set(targetRef, stripUndefined(updated), { merge: true });
+      } else {
+        const title = cleanTelegramTitle(rawCaption, category, post.message_id);
+        const variants =
+          prices.conCaja !== null && prices.sinCaja !== null
+            ? [
+                {
+                  id: `${groupKey}-v1`,
+                  name: 'Sin caja',
+                  colorHex: '#C84B78',
+                  size: prices.wholesale ? `Mayor: $${prices.wholesale}` : 'Tasa BCV',
+                  price: prices.sinCaja,
+                  stock: prices.isSoldOut ? 0 : 4,
+                  image: bestPhoto ? mediaUrl : undefined,
+                },
+                {
+                  id: `${groupKey}-v2`,
+                  name: 'Con caja',
+                  colorHex: '#1F151A',
+                  size: prices.wholesale ? `Mayor: $${prices.wholesale}` : 'Tasa BCV',
+                  price: prices.conCaja,
+                  stock: prices.isSoldOut ? 0 : 4,
+                  image: bestPhoto ? mediaUrl : undefined,
+                },
+              ]
+            : [
+                {
+                  id: `${groupKey}-v1`,
+                  name: 'Modelo #1',
+                  colorHex: '#C84B78',
+                  size: prices.wholesale ? `Mayor: $${prices.wholesale}` : 'Tasa BCV',
+                  stock: prices.isSoldOut ? 0 : 4,
+                  image: bestPhoto ? mediaUrl : undefined,
+                },
+              ];
+
+        const newProduct = stripUndefined({
+          id: groupKey,
+          name: title,
+          category,
+          description: (rawCaption || `${title} — Disponible en Valen Shop a tasa BCV.`).slice(
+            0,
+            2900
+          ),
+          basePrice: prices.retail ?? 0,
+          wholesalePrice: prices.wholesale ?? undefined,
+          badge: hasExplicitPrice ? 'Nuevo ✨' : 'Pendiente precio',
+          images: bestPhoto ? [mediaUrl] : [],
+          videos: videoFile ? [mediaUrl] : [],
+          variants,
+          featured: category === 'Pandora',
+          // Never publish a priceless post live at a fake price — wait for caption/price
+          active: hasExplicitPrice && !prices.isSoldOut,
+          sourceChannel: sourceLabel,
+          createdAt: nowIso,
         });
+
+        tx.set(targetRef, newProduct, { merge: true });
       }
-      if (isSoldOut) {
-        variants = variants.map((v) => ({ ...v, stock: 0 }));
-      }
-
-      const nextDoc = stripUndefined({
-        ...current,
-        name: caption ? cleanTitle(caption, category, post.message_id) : current.name,
-        description: caption || current.description,
-        basePrice: prices.retail ?? current.basePrice,
-        wholesalePrice: prices.wholesale ?? current.wholesalePrice,
-        badge: prices.wholesale ? `Mayor $${prices.wholesale}` : current.badge,
-        images,
-        videos,
-        variants,
-      });
-
-      await targetRef.set(nextDoc, { merge: true });
-      return res.status(200).json({ ok: true, updated: docId, mode: syncState.mode });
-    }
-
-    if (!photoUrl && !videoUrl) {
-      return res.status(200).json({ ok: true, skipped: 'no-media' });
-    }
-
-    const createdDoc = stripUndefined({
-      name: caption ? cleanTitle(caption, category, post.message_id) : `${category} Nuevo #${post.message_id}`,
-      category,
-      description: caption || `Nuevo ingreso publicado en ${post.chat.title || category}.`,
-      basePrice: prices.retail ?? 15,
-      wholesalePrice: prices.wholesale,
-      images: photoUrl ? [photoUrl] : [],
-      videos: videoUrl ? [videoUrl] : undefined,
-      variants: [
-        {
-          id: `${docId}-v1`,
-          name: 'Modelo / Color #1',
-          size: prices.wholesale ? `Al mayor desde $${prices.wholesale}` : 'Nuevo ingreso',
-          colorHex: '#C84B78',
-          stock: isSoldOut ? 0 : 4,
-          image: photoUrl || undefined,
-          video: videoUrl || undefined,
-        },
-      ],
-      badge: prices.wholesale ? `Mayor $${prices.wholesale}` : 'Nuevo',
-      featured: true,
-      active: true,
-      sourceChannel: post.chat.username ? `@${post.chat.username}` : post.chat.title || 'Telegram',
-      createdAt: new Date((post.date || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
     });
 
-    await targetRef.set(createdDoc);
-    return res.status(200).json({ ok: true, created: docId, mode: syncState.mode });
+    return res.status(200).json({ ok: true, id: groupKey, draft: isDraftMode });
   } catch (err) {
-    console.error('Telegram webhook error:', err);
-    return res.status(500).json({ ok: false, error: 'Webhook processing failed' });
+    const safeMsg = String(err instanceof Error ? err.message : 'webhook_error').replaceAll(
+      botToken,
+      '[REDACTED]'
+    );
+    console.error('Telegram webhook error:', safeMsg);
+    return res.status(500).json({ ok: false, error: 'Internal webhook error' });
   }
 }

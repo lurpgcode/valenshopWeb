@@ -185,6 +185,8 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({
       category: finalCategory,
       description: description.trim() || 'Joya y detalle seleccionado por Valen Shop.',
       basePrice: parsedPrice,
+      wholesalePrice: editingProduct?.wholesalePrice,
+      sourceChannel: editingProduct?.sourceChannel,
       images,
       videos: editingProduct?.videos,
       variants: cleanVariants,

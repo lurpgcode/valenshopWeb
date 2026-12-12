@@ -4,8 +4,10 @@
   --font-serif: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --color-valen-pink: #F4A6C1;
-  --color-valen-rose: #C84B78;
-  --color-valen-rose-dark: #A93761;
+  --color-valen-rose: #B43D69;
+  --color-valen-rose-dark: #9B3158;
+  --color-valen-whatsapp: #18724B;
+  --color-valen-whatsapp-dark: #135B3B;
   --color-valen-blush: #FDF9FA;
   --color-valen-soft: #FBEFF3;
   --color-valen-border: #EFE0E6;
@@ -24,11 +26,20 @@
     font-family: var(--font-sans);
     background-color: var(--color-valen-blush);
     color: var(--color-valen-ink);
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   h1, h2, h3, .font-editorial {
     font-family: var(--font-serif);
+  }
+
+  input, textarea, select {
+    caret-color: var(--color-valen-rose);
+  }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-valen-rose);
+    outline-offset: 2px;
   }
 }
 
@@ -133,7 +144,7 @@
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #C84B78;
+  background: var(--color-valen-rose);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -143,6 +154,12 @@
   .anim-float-bar,
   .anim-toast {
     animation: none !important;
+  }
+  .press-tactile {
+    transition: none !important;
+  }
+  .press-tactile:active {
+    transform: none !important;
   }
   html {
     scroll-behavior: auto;

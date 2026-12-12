@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   MessageCircle,
@@ -13,6 +13,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { useDialogA11y } from '../hooks/useDialogA11y';
 import { OrderStatus } from '../types/store';
 import { formatUsd } from '../utils/imageUtils';
 import { buildWhatsappOrderUrl } from '../utils/whatsapp';
@@ -51,32 +52,72 @@ const STATUS_META: Record<OrderStatus, { label: string; color: string; icon: Rea
   },
 };
 
+interface RemoteTrackingInfo {
+  orderNumber: string;
+  status: OrderStatus;
+  trackingCarrier?: string;
+  trackingCode?: string;
+  updatedAt?: string;
+}
+
 export const ClientOrdersModal: React.FC<ClientOrdersModalProps> = ({ open, onClose }) => {
   const { state, myOrderIds, notify } = useStore();
   const [lookupQuery, setLookupQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [remoteTracking, setRemoteTracking] = useState<{
-    orderNumber: string;
-    status: OrderStatus;
-    trackingCarrier?: string;
-    trackingCode?: string;
-    updatedAt?: string;
-  } | null>(null);
+  const [loadingLookup, setLoadingLookup] = useState(false);
+  const [remoteTracking, setRemoteTracking] = useState<RemoteTrackingInfo | null>(null);
+  const [liveByOrderNumber, setLiveByOrderNumber] = useState<Record<string, RemoteTrackingInfo>>(
+    {}
+  );
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogA11y(open, onClose, dialogRef);
+
+  // Refresh live Firestore status & MRW/Zoom tracking guides for this phone's own saved orders
+  useEffect(() => {
+    if (!open || !isFirebaseConfigured) return;
+    const myLocalOrders = state.orders.filter((o) => myOrderIds.includes(o.id));
+    if (myLocalOrders.length === 0) return;
+    let cancelled = false;
+    Promise.all(
+      myLocalOrders.slice(0, 10).map(async (order) => {
+        const clean = order.orderNumber.replace(/^#/, '').toUpperCase();
+        const found = await lookupOrderTrackingInFirestore(clean);
+        return found ? ([clean, found] as const) : null;
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, RemoteTrackingInfo> = {};
+      for (const entry of entries) {
+        if (entry) next[entry[0]] = entry[1];
+      }
+      setLiveByOrderNumber(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, state.orders, myOrderIds]);
 
   useEffect(() => {
     if (!open || !isFirebaseConfigured) {
       setRemoteTracking(null);
+      setLoadingLookup(false);
       return;
     }
     const clean = lookupQuery.trim().replace(/^#/, '').toUpperCase();
     if (!clean.startsWith('VALEN-') || clean.length < 9) {
       setRemoteTracking(null);
+      setLoadingLookup(false);
       return;
     }
     let cancelled = false;
+    setLoadingLookup(true);
     const timer = window.setTimeout(async () => {
       const found = await lookupOrderTrackingInFirestore(clean);
-      if (!cancelled) setRemoteTracking(found);
+      if (!cancelled) {
+        setRemoteTracking(found);
+        setLoadingLookup(false);
+      }
     }, 350);
     return () => {
       cancelled = true;
@@ -86,17 +127,28 @@ export const ClientOrdersModal: React.FC<ClientOrdersModalProps> = ({ open, onCl
 
   const visibleOrders = useMemo(() => {
     const q = lookupQuery.trim().toLowerCase();
-    if (q) {
-      const digits = q.replace(/\D/g, '');
-      return state.orders.filter((o) => {
-        const orderMatch = o.orderNumber.toLowerCase().includes(q);
-        const phoneMatch =
-          digits.length >= 4 && o.clientPhone.replace(/\D/g, '').includes(digits);
-        return orderMatch || phoneMatch;
-      });
-    }
-    return state.orders.filter((o) => myOrderIds.includes(o.id));
-  }, [state.orders, myOrderIds, lookupQuery]);
+    const base = q
+      ? state.orders.filter((o) => {
+          const orderMatch = o.orderNumber.toLowerCase().includes(q);
+          const digits = q.replace(/\D/g, '');
+          const phoneMatch =
+            digits.length >= 4 && o.clientPhone.replace(/\D/g, '').includes(digits);
+          return orderMatch || phoneMatch;
+        })
+      : state.orders.filter((o) => myOrderIds.includes(o.id));
+
+    return base.map((order) => {
+      const key = order.orderNumber.replace(/^#/, '').toUpperCase();
+      const live = liveByOrderNumber[key];
+      if (!live) return order;
+      return {
+        ...order,
+        status: live.status ?? order.status,
+        trackingCarrier: live.trackingCarrier ?? order.trackingCarrier,
+        trackingCode: live.trackingCode ?? order.trackingCode,
+      };
+    });
+  }, [state.orders, myOrderIds, lookupQuery, liveByOrderNumber]);
 
   if (!open) return null;
 
@@ -117,43 +169,56 @@ export const ClientOrdersModal: React.FC<ClientOrdersModalProps> = ({ open, onCl
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl max-h-[86vh] bg-[#FFF8FA] rounded-3xl shadow-2xl border border-[#F2DCE4] flex flex-col overflow-hidden"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Mis Pedidos y Guías MRW / Zoom"
+        tabIndex={-1}
+        className="w-full max-w-2xl max-h-[86dvh] bg-[#FDF9FA] rounded-3xl shadow-2xl border border-[#EFE0E6] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-6 py-5 bg-white border-b border-[#F2DCE4] flex items-center justify-between">
+        <div className="px-6 py-5 bg-white border-b border-[#EFE0E6] flex items-center justify-between">
           <div>
-            <h2 className="text-2xl font-editorial font-bold text-[#23191E]">
+            <h2 className="text-2xl font-editorial font-bold text-[#1F151A]">
               Mis Pedidos &amp; Guías MRW / Zoom
             </h2>
-            <p className="text-xs text-[#76626B]">
+            <p className="text-xs text-[#725E67]">
               Sin crear cuenta: busca por tu número de orden o teléfono para ver tu guía de envío.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-full hover:bg-[#FDEEF3] flex items-center justify-center cursor-pointer"
+            aria-label="Cerrar pedidos"
+            className="w-10 h-10 rounded-full hover:bg-[#FBEFF3] flex items-center justify-center cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Simple Search Bar */}
-        <div className="px-6 pt-4 pb-2 bg-[#FFF8FA]">
+        <div className="px-6 pt-4 pb-2 bg-[#FDF9FA]">
           <div className="relative">
-            <Search className="w-4 h-4 text-[#A48A96] absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[#725E67] absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
+              aria-label="Buscar por número de orden o teléfono"
               value={lookupQuery}
               onChange={(e) => setLookupQuery(e.target.value)}
-              placeholder="Buscar por # de orden (ej. #VALEN-1001) o tu teléfono..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#F2DCE4] text-sm focus:outline-none focus:border-[#D95B87]"
+              placeholder="Buscar por # de orden (ej. #VALEN-A1B2C3) o tu teléfono..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#EFE0E6] text-sm"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 pt-3 space-y-4">
-          {remoteTracking && visibleOrders.length === 0 && (
+          {loadingLookup && (
+            <div className="text-center py-6 text-xs text-[#725E67]">
+              Consultando estado y guía de tu orden...
+            </div>
+          )}
+
+          {remoteTracking && (
             <div className="bg-white rounded-2xl border border-[#F2DCE4] p-5 space-y-3">
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#FDEEF3]">
                 <span className="font-bold text-sm text-[#23191E]">

@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { KeyRound, Sparkles, MessageCircle, ArrowRight } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { BrandMark } from './BrandMark';
-import { sanitizeWhatsappNumber } from '../utils/whatsapp';
+import { buildWhatsappDirectUrl } from '../utils/whatsapp';
 
 /**
  * Optional ultra-simple 1-field access screen (NO email, NO password, NO registration).
@@ -37,11 +37,10 @@ export const ClientAuthGate: React.FC = () => {
     }
   };
 
-  const requestAccessUrl = `https://wa.me/${sanitizeWhatsappNumber(
-    state.settings.whatsappNumber
-  )}?text=${encodeURIComponent(
-    `¡Holaaa ${state.settings.brandName}! 💗 Me podrías pasar el código para entrar al catálogo?`
-  )}`;
+  const requestAccessUrl = buildWhatsappDirectUrl(
+    `¡Holaaa ${state.settings.brandName}! 💗 Me podrías pasar el código para entrar al catálogo?`,
+    state.settings
+  );
 
   return (
     <div className="min-h-screen bg-[#FFF8FA] flex items-center justify-center p-5">

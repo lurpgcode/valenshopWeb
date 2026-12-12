@@ -39,9 +39,14 @@ export const StorefrontPage: React.FC = () => {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [onlyInStock, setOnlyInStock] = useState(false);
   const [sortBy, setSortBy] = useState<SortOption>('featured');
-  const [activeProduct, setActiveProduct] = useState<Product | null>(null);
+  const [activeProductId, setActiveProductId] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [ordersOpen, setOrdersOpen] = useState(false);
+
+  const activeProduct = useMemo<Product | null>(
+    () => (activeProductId ? state.products.find((p) => p.id === activeProductId) ?? null : null),
+    [state.products, activeProductId]
+  );
 
   const cartSummary = useMemo(() => {
     let count = 0;
@@ -194,11 +199,12 @@ export const StorefrontPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="relative h-10 px-3.5 sm:px-4 rounded-full bg-[#C84B78] hover:bg-[#A93761] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs press-tactile cursor-pointer"
+              aria-label={`Abrir carrito (${cartSummary.count} artículos)`}
+              className="relative h-10 px-3.5 sm:px-4 rounded-full bg-[#B43D69] hover:bg-[#9B3158] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs press-tactile cursor-pointer"
             >
               <ShoppingBag className="w-4 h-4" />
               <span className="hidden sm:inline">Carrito</span>
-              <span className="min-w-5 h-5 px-1 rounded-full bg-white text-[#A93761] text-[11px] font-bold flex items-center justify-center">
+              <span className="min-w-5 h-5 px-1 rounded-full bg-white text-[#9B3158] text-[11px] font-bold tabular-nums flex items-center justify-center">
                 {cartSummary.count}
               </span>
             </button>
@@ -355,13 +361,26 @@ export const StorefrontPage: React.FC = () => {
           </div>
 
           <div className="flex sm:hidden items-center gap-1.5">
+            <button
+              type="button"
+              aria-pressed={onlyInStock}
+              onClick={() => setOnlyInStock((v) => !v)}
+              className={`h-9 px-2.5 rounded-full text-[11px] font-semibold border press-tactile cursor-pointer ${
+                onlyInStock
+                  ? 'bg-[#B43D69] text-white border-[#B43D69]'
+                  : 'bg-white text-[#1F151A] border-[#EFE0E6]'
+              }`}
+            >
+              Disponibles
+            </button>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SortOption)}
               aria-label="Ordenar productos"
-              className="h-8 px-2.5 rounded-full bg-white border border-[#EFE0E6] text-[11px] font-semibold text-[#1F151A] focus:outline-none"
+              className="h-9 px-2.5 rounded-full bg-white border border-[#EFE0E6] text-[11px] font-semibold text-[#1F151A]"
             >
               <option value="featured">Destacados</option>
+              <option value="newest">Recién llegados</option>
               <option value="price_asc">$ Menor</option>
               <option value="price_desc">$ Mayor</option>
             </select>
@@ -406,11 +425,16 @@ export const StorefrontPage: React.FC = () => {
               return (
                 <article
                   key={product.id}
-                  onClick={() => setActiveProduct(product)}
                   onPointerEnter={warmUpProduct}
                   onTouchStart={warmUpProduct}
-                  className="group bg-white rounded-2xl sm:rounded-3xl border border-[#EFE0E6] overflow-hidden hover:shadow-lg hover:border-[#E2B9C8] transition-all duration-300 flex flex-col cursor-pointer press-tactile"
+                  className="relative group bg-white rounded-2xl sm:rounded-3xl border border-[#EFE0E6] overflow-hidden hover:shadow-lg hover:border-[#E2B9C8] transition-[box-shadow,border-color] duration-300 flex flex-col press-tactile focus-within:ring-2 focus-within:ring-[#B43D69]"
                 >
+                  <button
+                    type="button"
+                    onClick={() => setActiveProductId(product.id)}
+                    aria-label={`Ver ${product.name}, desde ${formatUsd(minPrice)} BCV`}
+                    className="absolute inset-0 z-10 cursor-pointer focus:outline-none"
+                  />
                   {/* Portrait 4:5 Media Frame — ultra-fast low-res LQIP -> lightweight WebP thumb */}
                   <div className="relative aspect-[4/5] bg-[#FBEFF3] overflow-hidden">
                     {coverImage ? (
@@ -710,8 +734,10 @@ export const StorefrontPage: React.FC = () => {
           rel="noopener noreferrer"
           aria-label="Consultar por WhatsApp Business"
           title="Escríbenos por WhatsApp"
-          className={`fixed right-4 z-40 h-12 px-4 sm:px-4.5 rounded-full bg-[#1F8A5B] hover:bg-[#18724B] text-white shadow-xl border border-white/20 inline-flex items-center gap-2 text-xs font-semibold press-tactile transition-all duration-300 ${
-            showFloatingCartBar ? 'bottom-20 sm:bottom-22' : 'bottom-5'
+          className={`fixed right-4 z-40 h-12 px-4 sm:px-4.5 rounded-full bg-[#18724B] hover:bg-[#135B3B] text-white shadow-xl border border-white/20 inline-flex items-center gap-2 text-xs font-semibold press-tactile ${
+            showFloatingCartBar
+              ? 'bottom-[calc(5.25rem+env(safe-area-inset-bottom))]'
+              : 'bottom-[max(1.25rem,env(safe-area-inset-bottom))]'
           }`}
         >
           <MessageCircle className="w-5 h-5 shrink-0" />
@@ -722,7 +748,7 @@ export const StorefrontPage: React.FC = () => {
       {/* Modals & Drawers */}
       <ProductDetailModal
         product={activeProduct}
-        onClose={() => setActiveProduct(null)}
+        onClose={() => setActiveProductId(null)}
         onOpenCart={() => setCartOpen(true)}
       />
       <CartDrawer open={cartOpen} onClose={() => setCartOpen(false)} />

@@ -1,3 +1,7 @@
+import { msUntilNextBcvWindow } from '../domain/money';
+
+export { msUntilNextBcvWindow };
+
 export interface BcvRateResult {
   rate: number;
   updatedAt: string;
@@ -6,13 +10,13 @@ export interface BcvRateResult {
 
 /**
  * Fetches the official Banco Central de Venezuela (BCV) USD rate.
- * Uses Vercel's /api/bcv serverless endpoint in production and seamlessly
- * falls back to ve.dolarapi.com in local dev.
+ * Uses Vercel's Edge-cached `/api/bcv` endpoint (no cache-busting query string!)
+ * and seamlessly falls back to `ve.dolarapi.com` in local dev.
  */
 export async function fetchOfficialBcvRate(): Promise<BcvRateResult | null> {
-  // 1. Try our own Vercel API endpoint first
+  // 1. Try our own Edge-cached Vercel API endpoint first
   try {
-    const res = await fetch(`/api/bcv?t=${Date.now()}`, {
+    const res = await fetch('/api/bcv', {
       headers: { Accept: 'application/json' },
     });
     if (res.ok) {
@@ -59,35 +63,4 @@ export async function fetchOfficialBcvRate(): Promise<BcvRateResult | null> {
   }
 
   return null;
-}
-
-/**
- * Calculates milliseconds until the next official BCV update window in Venezuela time (UTC-4):
- * 9:05 AM VET (13:05 UTC) and 1:10 PM VET (17:10 UTC).
- */
-export function msUntilNextBcvWindow(now = new Date()): number {
-  const utcNow = now.getTime();
-  const candidates: number[] = [];
-
-  for (const dayOffset of [0, 1]) {
-    for (const [utcHour, utcMin] of [
-      [13, 5], // 9:05 AM Venezuela (UTC-4)
-      [17, 10], // 1:10 PM Venezuela (UTC-4)
-    ]) {
-      const target = Date.UTC(
-        now.getUTCFullYear(),
-        now.getUTCMonth(),
-        now.getUTCDate() + dayOffset,
-        utcHour,
-        utcMin,
-        0,
-        0
-      );
-      if (target > utcNow + 1000) {
-        candidates.push(target - utcNow);
-      }
-    }
-  }
-
-  return candidates.length > 0 ? Math.min(...candidates) : 30 * 60 * 1000;
 }
