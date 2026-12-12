@@ -69,11 +69,11 @@ export const AdminLoginGate: React.FC = () => {
           <BrandMark settings={state.settings} size="lg" />
           <div className="mt-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FBEFF3] text-[#9B3158] text-[11px] font-semibold uppercase tracking-[0.14em]">
             <ShieldCheck className="w-3.5 h-3.5" />
-            Acceso Privado · Máx. 3 Cuentas
+            Acceso Restringido · Administración
           </div>
           <h1 className="text-3xl font-editorial font-bold mt-3">Panel de Gestión</h1>
           <p className="text-xs text-[#725E67] mt-1">
-            Solo las cuentas autorizadas de Valen Shop pueden administrar inventario y pedidos.
+            Ingresa con una cuenta autorizada para administrar inventario y pedidos.
           </p>
         </div>
 
@@ -142,8 +142,7 @@ export const AdminLoginGate: React.FC = () => {
             </button>
 
             <p className="text-[11px] text-[#725E67] text-center leading-relaxed">
-              Usa tu cuenta Gmail autorizada con verificación en 2 pasos de Google. Cualquier otro
-              correo es rechazado automáticamente por el servidor.
+              Inicia sesión con tu cuenta autorizada. El acceso es verificado en el servidor.
             </p>
           </div>
         )}
@@ -263,10 +262,7 @@ export const AdminLoginGate: React.FC = () => {
         {firebaseEnabled && (
           <div className="mt-5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900 flex items-center justify-center gap-2 font-medium">
             <Lock className="w-3.5 h-3.5 shrink-0 text-emerald-700" />
-            <span>
-              Blindado con Firebase Auth + lista cerrada de 3 correos en servidor (
-              <strong>valenshopweb</strong>)
-            </span>
+            <span>Acceso protegido con verificación en servidor</span>
           </div>
         )}
 

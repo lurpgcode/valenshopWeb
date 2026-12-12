@@ -110,7 +110,7 @@ export async function firebaseSignInAdminWithGoogle(): Promise<{
       await signOut(firebaseAuth);
       return {
         ok: false,
-        error: `Acceso bloqueado: la cuenta ${cred.user.email || ''} no está entre los 3 correos autorizados.`,
+        error: 'Acceso denegado. Esta cuenta no tiene permisos de administración.',
       };
     }
     return { ok: true, uid: cred.user.uid, email: cred.user.email || undefined };
@@ -148,7 +148,7 @@ export async function firebaseSendAdminEmailLink(
   if (!isAuthorizedAdminEmail(clean)) {
     return {
       ok: false,
-      error: 'Solo los 3 correos autorizados pueden recibir enlace de verificación.',
+      error: 'No se pudo enviar el enlace de acceso para este correo.',
     };
   }
   try {
