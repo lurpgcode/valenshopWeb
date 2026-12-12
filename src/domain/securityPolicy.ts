@@ -30,6 +30,18 @@ export interface SecurityPolicy {
   readonly adminLockoutMs: number;
 }
 
+export const AUTHORIZED_ADMIN_EMAILS = Object.freeze([
+  'varmvalen2003@gmail.com',
+  'lubenrpg@gmail.com',
+  'musabqto2003@gmail.com',
+] as const);
+
+export function isAuthorizedAdminEmail(email: string | null | undefined): boolean {
+  if (!email || typeof email !== 'string') return false;
+  const clean = email.trim().toLowerCase();
+  return (AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(clean);
+}
+
 export function normalizeVePhone(raw: string): string {
   const digits = String(raw || '').replace(/\D/g, '');
   if (digits.startsWith('0') && digits.length === 11) {
@@ -127,7 +139,7 @@ export function isSafeMediaUrl(url: string): boolean {
   }
 
   if (trimmed.startsWith('/api/tg-file?id=')) {
-    return /^\/api\/tg-file\?id=[A-Za-z0-9_-]{16,180}$/.test(trimmed);
+    return /^\/api\/tg-file\?id=[A-Za-z0-9_-]{16,180}(&sig=[A-Za-z0-9_-]{16,64})?$/.test(trimmed);
   }
 
   if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {

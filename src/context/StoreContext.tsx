@@ -21,6 +21,9 @@ import { fetchOfficialBcvRate, msUntilNextBcvWindow } from '../services/bcvServi
 import {
   isFirebaseConfigured,
   firebaseSignInAdmin,
+  firebaseSignInAdminWithGoogle,
+  firebaseSendAdminEmailLink,
+  firebaseCompleteAdminEmailLinkIfPresent,
   firebaseSignOutAdmin,
   subscribeFirebaseAdminAuth,
   subscribeProductsFromFirestore,
@@ -77,6 +80,8 @@ interface StoreContextValue {
   // Admin Auth
   firebaseEnabled: boolean;
   loginAdmin: (email: string, password: string) => Promise<ActionResult>;
+  loginAdminWithGoogle: () => Promise<ActionResult>;
+  sendAdminEmailLink: (email: string) => Promise<ActionResult>;
   logoutAdmin: () => Promise<void>;
   pushLocalCatalogToFirebase: () => Promise<ActionResult<number>>;
 
@@ -256,6 +261,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Firebase Auth listener + Real-time Cloud Firestore subscriptions
   useEffect(() => {
     if (!isFirebaseConfigured) return;
+    firebaseCompleteAdminEmailLinkIfPresent().then((res) => {
+      if (res.attempted) {
+        if (res.ok) {
+          setIsAdminAuthenticated(true);
+          notify('Acceso verificado por enlace de correo 💗');
+        } else if (res.error) {
+          notify(res.error, 'error');
+        }
+      }
+    });
     const unsubAuth = subscribeFirebaseAdminAuth((user, isOwner) => {
       setIsAdminAuthenticated(Boolean(user && isOwner));
     });
@@ -555,6 +570,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     },
     [state.settings.adminEmail, state.settings.adminPassword, state.settings.brandName, notify]
+  );
+
+  const loginAdminWithGoogle = useCallback(async (): Promise<ActionResult> => {
+    if (!isFirebaseConfigured) {
+      return {
+        ok: false,
+        error: 'Firebase Authentication no está configurado en este despliegue.',
+      };
+    }
+    const res = await firebaseSignInAdminWithGoogle();
+    if (!res.ok) {
+      return { ok: false, error: res.error ?? 'Acceso denegado.' };
+    }
+    setIsAdminAuthenticated(true);
+    notify(`Acceso autorizado (${res.email || 'Google'}) 💗`);
+    return { ok: true };
+  }, [notify]);
+
+  const sendAdminEmailLink = useCallback(
+    async (email: string): Promise<ActionResult> => {
+      if (!isFirebaseConfigured) {
+        return {
+          ok: false,
+          error: 'Firebase Authentication no está configurado en este despliegue.',
+        };
+      }
+      const res = await firebaseSendAdminEmailLink(email);
+      if (!res.ok) {
+        return { ok: false, error: res.error ?? 'No se pudo enviar el enlace.' };
+      }
+      notify('Te enviamos un enlace de verificación de un solo uso a tu correo.');
+      return { ok: true };
+    },
+    [notify]
   );
 
   const logoutAdmin = useCallback(async () => {
@@ -1132,6 +1181,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lockCatalogSession,
       firebaseEnabled: isFirebaseConfigured,
       loginAdmin,
+      loginAdminWithGoogle,
+      sendAdminEmailLink,
       logoutAdmin,
       pushLocalCatalogToFirebase,
       addToCart,
@@ -1171,6 +1222,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       unlockWithPin,
       lockCatalogSession,
       loginAdmin,
+      loginAdminWithGoogle,
+      sendAdminEmailLink,
       logoutAdmin,
       pushLocalCatalogToFirebase,
       addToCart,

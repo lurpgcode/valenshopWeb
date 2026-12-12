@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSecurityPolicy,
   formatWhatsappDisplay,
+  isAuthorizedAdminEmail,
   isSafeMediaUrl,
   normalizeVePhone,
   resolveVerifiedWhatsappNumberWithPolicy,
@@ -66,6 +67,17 @@ describe('Security Policy — Verified Line & Safe Media URLs', () => {
 
   it('never permits predictable /admin path', () => {
     assert.equal(TEST_POLICY.adminSecretPath, '/gestion-valen-privada');
+  });
+
+  it('allows ONLY the 3 authorized owner Gmail accounts and blocks any other email', () => {
+    assert.equal(isAuthorizedAdminEmail('varmvalen2003@gmail.com'), true);
+    assert.equal(isAuthorizedAdminEmail('LUBENRPG@GMAIL.COM'), true);
+    assert.equal(isAuthorizedAdminEmail('  musabqto2003@gmail.com  '), true);
+
+    assert.equal(isAuthorizedAdminEmail('intruso@gmail.com'), false);
+    assert.equal(isAuthorizedAdminEmail('varmvalen2003@gmail.com.evil.com'), false);
+    assert.equal(isAuthorizedAdminEmail(''), false);
+    assert.equal(isAuthorizedAdminEmail(null), false);
   });
 
   it('accepts safe media URLs and blocks XSS, SVG, http, and path traversal', () => {

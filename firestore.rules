@@ -9,8 +9,11 @@ rules_version = '2';
 // 1. Collection: admins
 //    Document ID: {uid} (Firebase Auth UID del propietario autorizado)
 //    Provisioned ONLY manually via Firebase Console or Admin SDK (never via client).
+//    Admin authorization also enforces a server-side allowlist of max 3 verified
+//    owner emails (request.auth.token.email_verified == true).
 //    Fields:
-//      - role: string (required, must be 'owner')
+//      - role: string (optional if active == true, must be 'owner' when authorizing by role)
+//      - active: bool (optional, true authorizes; false explicitly revokes)
 //      - email: string (optional)
 //      - displayName: string (optional)
 //      - createdAt: timestamp | string (optional)
@@ -111,6 +114,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isSignedIn() {
+      return isAuthenticated();
+    }
+
     // Verifica propiedad de un documento por UID
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
@@ -127,12 +134,39 @@ service cloud.firestore {
              request.resource.data.uid == resource.data.uid;
     }
 
+    // Lista blanca explícita en servidor de máximo 3 correos verificados de propietarios
+    function isAllowlistedOwnerEmail() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email != null &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() in [
+               'varmvalen2003@gmail.com',
+               'lubenrpg@gmail.com',
+               'musabqto2003@gmail.com'
+             ];
+    }
+
+    // Evalúa el documento admins/{uid} de forma segura ante campos opcionales o desactivación explícita
+    function isActiveAdminRecord(adminData) {
+      return (('role' in adminData && adminData.role == 'owner') ||
+              ('active' in adminData && adminData.active == true)) &&
+             (!('active' in adminData) || adminData.active != false);
+    }
+
     // Verifica rol de propietario desde la colección admins/{uid}
     // (aprovisionada exclusivamente desde Firebase Console o Admin SDK)
-    function isAdmin() {
-      return isAuthenticated() &&
+    function isAdminsCollectionOwner() {
+      return isSignedIn() &&
              exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'owner';
+             isActiveAdminRecord(get(/databases/$(database)/documents/admins/$(request.auth.uid)).data);
+    }
+
+    // Autorización administrativa: lista blanca de máx. 3 correos verificados O admins/{uid}
+    function isAdmin() {
+      return isSignedIn() && (isAllowlistedOwnerEmail() || isAdminsCollectionOwner());
     }
 
     // Restringe exactamente las claves permitidas en un documento
@@ -203,8 +237,8 @@ service cloud.firestore {
                (url.size() <= 300 &&
                 !url.matches(".*\\.\\..*") &&
                 url.matches("^/(images|stock)/[a-zA-Z0-9._%/-]+$")) ||
-               (url.size() <= 220 &&
-                url.matches("^/api/tg-file\\?id=[A-Za-z0-9_-]{16,180}$")) ||
+               (url.size() <= 270 &&
+                url.matches("^/api/tg-file\\?id=[A-Za-z0-9_-]{16,180}(&sig=[A-Za-z0-9_-]{16,64})?$")) ||
                (url.size() <= 2048 && url.matches("^https://.+")) ||
                (url.size() <= 350000 && url.matches("^data:image/(jpeg|jpg|png|webp);base64,.*"))
              );

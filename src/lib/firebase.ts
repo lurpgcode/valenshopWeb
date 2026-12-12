@@ -2,11 +2,17 @@ import { initializeApp, getApps, FirebaseApp } from 'firebase/app';
 import {
   getAuth,
   Auth,
+  GoogleAuthProvider,
+  signInWithPopup,
   signInWithEmailAndPassword,
+  sendSignInLinkToEmail,
+  isSignInWithEmailLink,
+  signInWithEmailLink,
   signOut,
   onAuthStateChanged,
   User,
 } from 'firebase/auth';
+import { isAuthorizedAdminEmail } from '../domain/securityPolicy';
 import {
   getFirestore,
   Firestore,
@@ -67,13 +73,139 @@ function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<strin
   return out;
 }
 
-export async function verifyAdminUidInFirestore(uid: string): Promise<boolean> {
+export async function verifyAdminUidInFirestore(
+  uid: string,
+  user?: User | null
+): Promise<boolean> {
+  // Primary: server-enforced allowlist of max 3 verified Google/Email owner accounts
+  if (user && user.emailVerified && isAuthorizedAdminEmail(user.email)) {
+    return true;
+  }
   if (!firestoreDb) return false;
   try {
     const snap = await getDoc(doc(firestoreDb, 'admins', uid));
-    return snap.exists() && snap.data()?.role === 'owner';
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    return data?.role === 'owner' || data?.active === true;
   } catch {
     return false;
+  }
+}
+
+export async function firebaseSignInAdminWithGoogle(): Promise<{
+  ok: boolean;
+  error?: string;
+  uid?: string;
+  email?: string;
+}> {
+  if (!firebaseAuth) {
+    return { ok: false, error: 'Firebase Authentication no está configurado.' };
+  }
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(firebaseAuth, provider);
+    const isOwner = await verifyAdminUidInFirestore(cred.user.uid, cred.user);
+    if (!isOwner) {
+      await signOut(firebaseAuth);
+      return {
+        ok: false,
+        error: `Acceso bloqueado: la cuenta ${cred.user.email || ''} no está entre los 3 correos autorizados.`,
+      };
+    }
+    return { ok: true, uid: cred.user.uid, email: cred.user.email || undefined };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-closed-by-user') {
+      return { ok: false, error: 'Cerraste la ventana de Google antes de completar el ingreso.' };
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return {
+        ok: false,
+        error:
+          'Este dominio falta en Firebase → Authentication → Settings → Dominios autorizados.',
+      };
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        error: 'Activa el proveedor "Google" en Firebase → Authentication → Sign-in method.',
+      };
+    }
+    return { ok: false, error: 'No se pudo iniciar sesión con Google. Intenta de nuevo.' };
+  }
+}
+
+const EMAIL_LINK_STORAGE_KEY = 'valen_admin_email_link_v1';
+
+export async function firebaseSendAdminEmailLink(
+  email: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!firebaseAuth) {
+    return { ok: false, error: 'Firebase Authentication no está configurado.' };
+  }
+  const clean = email.trim().toLowerCase();
+  if (!isAuthorizedAdminEmail(clean)) {
+    return {
+      ok: false,
+      error: 'Solo los 3 correos autorizados pueden recibir enlace de verificación.',
+    };
+  }
+  try {
+    await sendSignInLinkToEmail(firebaseAuth, clean, {
+      url: window.location.href,
+      handleCodeInApp: true,
+    });
+    localStorage.setItem(EMAIL_LINK_STORAGE_KEY, clean);
+    return { ok: true };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed') {
+      return {
+        ok: false,
+        error:
+          'Activa "Vínculo de correo electrónico (acceso sin contraseña)" en Firebase → Authentication → Sign-in method.',
+      };
+    }
+    return { ok: false, error: 'No se pudo enviar el correo de verificación.' };
+  }
+}
+
+export async function firebaseCompleteAdminEmailLinkIfPresent(): Promise<{
+  attempted: boolean;
+  ok: boolean;
+  error?: string;
+}> {
+  if (!firebaseAuth || typeof window === 'undefined') {
+    return { attempted: false, ok: false };
+  }
+  if (!isSignInWithEmailLink(firebaseAuth, window.location.href)) {
+    return { attempted: false, ok: false };
+  }
+  const savedEmail = localStorage.getItem(EMAIL_LINK_STORAGE_KEY) || '';
+  if (!isAuthorizedAdminEmail(savedEmail)) {
+    return {
+      attempted: true,
+      ok: false,
+      error: 'Abre el enlace desde el mismo navegador donde solicitaste el acceso.',
+    };
+  }
+  try {
+    const cred = await signInWithEmailLink(firebaseAuth, savedEmail, window.location.href);
+    localStorage.removeItem(EMAIL_LINK_STORAGE_KEY);
+    window.history.replaceState({}, '', window.location.pathname);
+    const isOwner = await verifyAdminUidInFirestore(cred.user.uid, cred.user);
+    if (!isOwner) {
+      await signOut(firebaseAuth);
+      return { attempted: true, ok: false, error: 'Correo no autorizado.' };
+    }
+    return { attempted: true, ok: true };
+  } catch {
+    return {
+      attempted: true,
+      ok: false,
+      error: 'El enlace de verificación expiró o ya fue usado. Solicita uno nuevo.',
+    };
   }
 }
 
@@ -86,12 +218,12 @@ export async function firebaseSignInAdmin(
   }
   try {
     const cred = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
-    const isOwner = await verifyAdminUidInFirestore(cred.user.uid);
+    const isOwner = await verifyAdminUidInFirestore(cred.user.uid, cred.user);
     if (!isOwner) {
       await signOut(firebaseAuth);
       return {
         ok: false,
-        error: 'Esta cuenta no está autorizada como administradora en Firestore (colección admins).',
+        error: 'Esta cuenta no está autorizada como administradora en Firestore.',
       };
     }
     return { ok: true, uid: cred.user.uid };
@@ -114,7 +246,7 @@ export function subscribeFirebaseAdminAuth(
       callback(null, false);
       return;
     }
-    const isOwner = await verifyAdminUidInFirestore(user.uid);
+    const isOwner = await verifyAdminUidInFirestore(user.uid, user);
     callback(user, isOwner);
   });
 }
