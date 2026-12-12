@@ -75,18 +75,29 @@ export const App: React.FC = () => {
       <StoreProvider>
         <BrowserRouter>
           <Routes>
-            {/* Enlace 1: Catálogo Público de Valen Shop */}
-            <Route path="/" element={<StorefrontPage />} />
-            <Route path="/tienda" element={<StorefrontPage />} />
+            {SECURITY_CONFIG.adminOnlySite ? (
+              <>
+                {/* Web 2 dedicada exclusivamente al Panel de Administración */}
+                <Route path="/" element={<ProtectedAdminRoute />} />
+                <Route path={SECURITY_CONFIG.adminSecretPath} element={<ProtectedAdminRoute />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </>
+            ) : (
+              <>
+                {/* Enlace 1: Catálogo Público de Valen Shop */}
+                <Route path="/" element={<StorefrontPage />} />
+                <Route path="/tienda" element={<StorefrontPage />} />
 
-            {/* Ruta /admin bloqueada públicamente -> redirige silenciosamente a la tienda */}
-            <Route path="/admin" element={<Navigate to="/" replace />} />
-            <Route path="/admin/*" element={<Navigate to="/" replace />} />
+                {/* Ruta /admin bloqueada públicamente -> redirige silenciosamente a la tienda */}
+                <Route path="/admin" element={<Navigate to="/" replace />} />
+                <Route path="/admin/*" element={<Navigate to="/" replace />} />
 
-            {/* Enlace 2: Ruta secreta privada + verificación de dispositivo autorizado */}
-            <Route path={SECURITY_CONFIG.adminSecretPath} element={<ProtectedAdminRoute />} />
+                {/* Enlace 2: Ruta secreta privada + verificación de dispositivo autorizado */}
+                <Route path={SECURITY_CONFIG.adminSecretPath} element={<ProtectedAdminRoute />} />
 
-            <Route path="*" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </>
+            )}
           </Routes>
           <ToastContainer />
         </BrowserRouter>

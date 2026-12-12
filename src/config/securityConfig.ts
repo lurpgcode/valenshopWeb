@@ -17,6 +17,7 @@ export const SECURITY_CONFIG = createSecurityPolicy({
   VITE_ADMIN_PATH: viteEnv.VITE_ADMIN_PATH as string | undefined,
   VITE_ADMIN_DEVICE_KEY: viteEnv.VITE_ADMIN_DEVICE_KEY as string | undefined,
   VITE_DISABLE_ADMIN_PANEL: viteEnv.VITE_DISABLE_ADMIN_PANEL,
+  VITE_ADMIN_ONLY_SITE: viteEnv.VITE_ADMIN_ONLY_SITE,
   PROD: Boolean(viteEnv.PROD),
 });
 

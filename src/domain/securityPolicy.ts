@@ -12,6 +12,7 @@ export interface SecurityEnvInput {
   VITE_ADMIN_PATH?: string;
   VITE_ADMIN_DEVICE_KEY?: string;
   VITE_DISABLE_ADMIN_PANEL?: string | boolean;
+  VITE_ADMIN_ONLY_SITE?: string | boolean;
   PROD?: boolean;
 }
 
@@ -23,6 +24,7 @@ export interface SecurityPolicy {
   readonly adminSecretPath: string;
   readonly adminDeviceKey: string;
   readonly disableAdminPanel: boolean;
+  readonly adminOnlySite: boolean;
   readonly isProduction: boolean;
   readonly maxAdminLoginAttempts: number;
   readonly adminLockoutMs: number;
@@ -66,6 +68,11 @@ export function createSecurityPolicy(env: SecurityEnvInput = {}): SecurityPolicy
     env.VITE_DISABLE_ADMIN_PANEL === true ||
     String(env.VITE_DISABLE_ADMIN_PANEL || '').toLowerCase() === 'true';
 
+  const adminOnlySite =
+    !disableAdminPanel &&
+    (env.VITE_ADMIN_ONLY_SITE === true ||
+      String(env.VITE_ADMIN_ONLY_SITE || '').toLowerCase() === 'true');
+
   return Object.freeze({
     officialWhatsappNumber: safePrimary,
     allowedWhatsappNumbers: Object.freeze(Array.from(new Set([safePrimary, ...parsedAllowlist]))),
@@ -74,6 +81,7 @@ export function createSecurityPolicy(env: SecurityEnvInput = {}): SecurityPolicy
     adminSecretPath: normalizedAdminPath,
     adminDeviceKey: String(env.VITE_ADMIN_DEVICE_KEY || '').trim(),
     disableAdminPanel,
+    adminOnlySite,
     isProduction: Boolean(env.PROD),
     maxAdminLoginAttempts: 5,
     adminLockoutMs: 5 * 60 * 1000,
