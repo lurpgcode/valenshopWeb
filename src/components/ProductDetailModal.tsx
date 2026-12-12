@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { Product } from '../types/store';
 import { useStore } from '../context/StoreContext';
+import { ProgressiveImage, preloadFullImage } from './ProgressiveImage';
+import { getVideoPoster } from '../data/videoPosters';
 import { formatUsd } from '../utils/imageUtils';
 import { formatBs } from '../utils/whatsapp';
 
@@ -85,6 +87,14 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     setError(null);
     setAddedSuccess(false);
   }, [product]);
+
+  // Preload full-resolution gallery images in background while user inspects the product
+  useEffect(() => {
+    if (!product) return;
+    mediaGallery.forEach((item) => {
+      if (item.type === 'image') preloadFullImage(item.src);
+    });
+  }, [product, mediaGallery]);
 
   useEffect(() => {
     if (!product) return;
@@ -171,17 +181,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <video
                     key={activeMedia.src}
                     src={activeMedia.src}
+                    poster={getVideoPoster(activeMedia.src)}
                     autoPlay
                     loop
                     muted={muted}
                     playsInline
+                    preload="auto"
                     className="w-full h-full object-cover"
                   />
                 ) : activeMedia?.type === 'image' ? (
-                  <img
+                  <ProgressiveImage
                     src={activeMedia.src}
                     alt={product.name}
-                    className="w-full h-full object-cover cursor-zoom-in"
+                    mode="full"
+                    priority
+                    wrapperClassName="w-full h-full cursor-zoom-in"
+                    imgClassName="w-full h-full object-cover"
                     onClick={() => setLightboxOpen(true)}
                   />
                 ) : (
@@ -240,19 +255,35 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                       >
                         {media.type === 'video' ? (
                           <>
-                            <video
-                              src={media.src}
-                              muted
-                              playsInline
-                              preload="metadata"
-                              className="w-full h-full object-cover"
-                            />
-                            <span className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                            {getVideoPoster(media.src) ? (
+                              <ProgressiveImage
+                                src={getVideoPoster(media.src)!}
+                                alt=""
+                                mode="card"
+                                wrapperClassName="w-full h-full"
+                                imgClassName="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <video
+                                src={`${media.src}#t=0.2`}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <span className="absolute inset-0 z-20 bg-black/30 flex items-center justify-center">
                               <Play className="w-3.5 h-3.5 text-white fill-white" />
                             </span>
                           </>
                         ) : (
-                          <img src={media.src} alt="" className="w-full h-full object-cover" />
+                          <ProgressiveImage
+                            src={media.src}
+                            alt=""
+                            mode="card"
+                            wrapperClassName="w-full h-full"
+                            imgClassName="w-full h-full object-cover"
+                          />
                         )}
                       </button>
                     );
@@ -495,17 +526,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             {activeMedia.type === 'video' ? (
               <video
                 src={activeMedia.src}
+                poster={getVideoPoster(activeMedia.src)}
                 controls
                 autoPlay
                 loop
                 playsInline
+                preload="auto"
                 className="max-h-[85dvh] max-w-full rounded-2xl shadow-2xl"
               />
             ) : (
-              <img
+              <ProgressiveImage
                 src={activeMedia.src}
                 alt={product.name}
-                className="max-h-[85dvh] max-w-full object-contain rounded-2xl shadow-2xl"
+                mode="full"
+                priority
+                wrapperClassName="max-h-[85dvh] max-w-full rounded-2xl shadow-2xl bg-transparent"
+                imgClassName="max-h-[85dvh] max-w-full object-contain rounded-2xl"
               />
             )}
           </div>

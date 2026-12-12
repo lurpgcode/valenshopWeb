@@ -32,6 +32,8 @@ import { BrandMark } from '../components/BrandMark';
 import { AdminLoginGate } from './AdminLoginGate';
 import { ProductEditorModal } from '../components/ProductEditorModal';
 import { TelegramImportModal } from '../components/TelegramImportModal';
+import { ProgressiveImage } from '../components/ProgressiveImage';
+import { getVideoPoster } from '../data/videoPosters';
 import { compressImageFile, formatUsd } from '../utils/imageUtils';
 import {
   buildWhatsappInviteShareUrl,
@@ -416,18 +418,18 @@ export const AdminDashboardPage: React.FC = () => {
                   >
                     <div className="flex flex-col md:flex-row gap-4">
                       <div className="w-24 h-24 rounded-2xl overflow-hidden bg-[#FDEEF3] shrink-0 border border-[#F2DCE4]">
-                        {product.images[0] ? (
-                          <img
-                            src={product.images[0]}
+                        {product.images[0] || getVideoPoster(product.videos?.[0]) ? (
+                          <ProgressiveImage
+                            src={(product.images[0] || getVideoPoster(product.videos?.[0]))!}
                             alt={product.name}
-                            className="w-full h-full object-cover"
+                            mode="card"
+                            wrapperClassName="w-full h-full"
+                            imgClassName="w-full h-full object-cover"
                           />
                         ) : product.videos?.[0] ? (
                           <video
-                            src={product.videos[0]}
+                            src={`${product.videos[0]}#t=0.2`}
                             muted
-                            loop
-                            autoPlay
                             playsInline
                             preload="metadata"
                             className="w-full h-full object-cover"

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Order } from '../types/store';
+import { ProgressiveImage } from './ProgressiveImage';
+import { getVideoPoster } from '../data/videoPosters';
 import { formatUsd } from '../utils/imageUtils';
 import { buildWhatsappOrderMessage, buildWhatsappOrderUrl, formatBs } from '../utils/whatsapp';
 import { formatWhatsappDisplay, resolveVerifiedWhatsappNumber } from '../config/securityConfig';
@@ -281,18 +283,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ open, onClose }) => {
                     className="flex gap-3.5 p-3.5 rounded-2xl bg-white border border-[#F2DCE4]"
                   >
                     <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#FDEEF3] shrink-0">
-                      {item.image ? (
-                        <img
-                          src={item.image}
+                      {item.image || getVideoPoster(item.video) ? (
+                        <ProgressiveImage
+                          src={(item.image || getVideoPoster(item.video))!}
                           alt={item.product.name}
-                          className="w-full h-full object-cover"
+                          mode="card"
+                          wrapperClassName="w-full h-full"
+                          imgClassName="w-full h-full object-cover"
                         />
                       ) : item.video ? (
                         <video
-                          src={item.video}
+                          src={`${item.video}#t=0.2`}
                           muted
-                          loop
-                          autoPlay
                           playsInline
                           preload="metadata"
                           className="w-full h-full object-cover"

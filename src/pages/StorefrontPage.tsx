@@ -23,6 +23,8 @@ import { ClientAuthGate } from '../components/ClientAuthGate';
 import { ProductDetailModal } from '../components/ProductDetailModal';
 import { CartDrawer } from '../components/CartDrawer';
 import { ClientOrdersModal } from '../components/ClientOrdersModal';
+import { ProgressiveImage, preloadFullImage } from '../components/ProgressiveImage';
+import { getVideoPoster } from '../data/videoPosters';
 import { formatUsd } from '../utils/imageUtils';
 import { formatBs } from '../utils/whatsapp';
 import { SECURITY_CONFIG, resolveVerifiedWhatsappNumber } from '../config/securityConfig';
@@ -234,10 +236,13 @@ export const StorefrontPage: React.FC = () => {
       <section className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         <div className="relative rounded-2xl sm:rounded-3xl overflow-hidden bg-[#26141D] text-white min-h-[195px] sm:min-h-[290px] flex items-end shadow-md border border-[#EFE0E6]">
           {state.settings.heroImageUrl && (
-            <img
+            <ProgressiveImage
               src={state.settings.heroImageUrl}
               alt={state.settings.brandName}
-              className="absolute inset-0 w-full h-full object-cover opacity-80"
+              mode="full"
+              priority
+              wrapperClassName="absolute inset-0 w-full h-full"
+              imgClassName="w-full h-full object-cover opacity-80"
             />
           )}
           <div className="absolute inset-0 bg-gradient-to-r from-[#211119]/90 via-[#211119]/55 to-[#211119]/15" />
@@ -384,37 +389,45 @@ export const StorefrontPage: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3 sm:gap-6">
-            {filteredProducts.map((product) => {
+            {filteredProducts.map((product, index) => {
               const totalStock = product.variants.reduce((sum, v) => sum + v.stock, 0);
               const prices = product.variants.map((v) => v.price ?? product.basePrice);
               const minPrice = prices.length ? Math.min(...prices) : product.basePrice;
               const maxPrice = prices.length ? Math.max(...prices) : product.basePrice;
               const isSoldOut = totalStock <= 0;
               const hasVideo = Boolean(product.videos && product.videos.length > 0);
+              const coverImage =
+                product.images[0] || getVideoPoster(product.videos?.[0]);
+
+              const warmUpProduct = () => {
+                if (product.images[0]) preloadFullImage(product.images[0]);
+              };
 
               return (
                 <article
                   key={product.id}
                   onClick={() => setActiveProduct(product)}
+                  onPointerEnter={warmUpProduct}
+                  onTouchStart={warmUpProduct}
                   className="group bg-white rounded-2xl sm:rounded-3xl border border-[#EFE0E6] overflow-hidden hover:shadow-lg hover:border-[#E2B9C8] transition-all duration-300 flex flex-col cursor-pointer press-tactile"
                 >
-                  {/* Portrait 4:5 Media Frame — ideal for reels & jewelry boxes */}
+                  {/* Portrait 4:5 Media Frame — ultra-fast low-res LQIP -> lightweight WebP thumb */}
                   <div className="relative aspect-[4/5] bg-[#FBEFF3] overflow-hidden">
-                    {product.images[0] ? (
-                      <img
-                        src={product.images[0]}
+                    {coverImage ? (
+                      <ProgressiveImage
+                        src={coverImage}
                         alt={product.name}
-                        loading="lazy"
-                        className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
+                        mode="card"
+                        priority={index < 6}
+                        wrapperClassName="w-full h-full"
+                        imgClassName={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
                           isSoldOut ? 'grayscale-[45%] opacity-75' : ''
                         }`}
                       />
                     ) : product.videos?.[0] ? (
                       <video
-                        src={product.videos[0]}
+                        src={`${product.videos[0]}#t=0.2`}
                         muted
-                        loop
-                        autoPlay
                         playsInline
                         preload="metadata"
                         className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
